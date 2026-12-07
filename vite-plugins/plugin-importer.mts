@@ -107,6 +107,35 @@ export const pluginVirtualModuleGenerator = (
       writer.writeLine('};');
       writer.blankLine();
 
+      if (mode === 'renderer') {
+        // Dev: a changed plugin is swapped in place (the renderer stops the
+        // old one and starts the new one) instead of reloading the page.
+        writer.writeLine(
+          'export const replaceRendererPlugin = async (name, plugin) => {',
+        );
+        writer.writeLine('  (await rendererPlugins())[name] = plugin;');
+        writer.writeLine('};');
+        writer.writeLine('if (import.meta.hot) {');
+        writer.writeLine(
+          `  const hotNames = ${JSON.stringify(plugins.map(({ name }) => name))};`,
+        );
+        writer.writeLine('  import.meta.hot.accept([');
+        for (const { path } of plugins) {
+          const absolutePath = resolve(srcPath, '..', path).replace(/\\/g, '/');
+          writer.writeLine(`    ${JSON.stringify(absolutePath)},`);
+        }
+        writer.writeLine('  ], (modules) => {');
+        writer.writeLine('    modules.forEach((module, i) => {');
+        writer.writeLine('      if (!module?.default?.renderer) return;');
+        writer.writeLine(
+          "      window.dispatchEvent(new CustomEvent('peard:plugin-hot-update', { detail: { id: hotNames[i], plugin: module.default } }));",
+        );
+        writer.writeLine('    });');
+        writer.writeLine('  });');
+        writer.writeLine('}');
+        writer.blankLine();
+      }
+
       // All plugins export (stub only) // Omit<Plugin, 'backend' | 'preload' | 'renderer'>
       writer.writeLine('let allPluginsCache = null;');
       writer.writeLine('export const allPlugins = async () => {');

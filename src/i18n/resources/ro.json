@@ -871,7 +871,8 @@
           "echo-out": "Ecou final",
           "loop-out": "Buclă finală",
           "filter-stop": "Filtru + oprire de bandă",
-          "stop-filter": "Oprire de bandă + filtru la intrare"
+          "stop-filter": "Oprire de bandă + filtru la intrare",
+          "fireworks": "Artificii"
         }
       }
     },
@@ -901,6 +902,70 @@
     "skip-silences": {
       "description": "Treci automat peste secțiunile de liniște din melodii",
       "name": "Treci peste liniște"
+    },
+    "song-library": {
+      "name": "Biblioteca de melodii",
+      "description": "Analizează melodiile (tempo, tonalitate, drop, părțile cântate) și păstrează doar aceste detalii pe acest computer, niciodată audio. Folosește „Analizează melodia” sau „Analizează playlistul” dintr-un meniu; melodia care rulează se analizează singură. Tempoul și tonalitatea fiecărei melodii apar pe rândul și cardul ei.",
+      "menu": {
+        "song": "Analizează melodia",
+        "playlist": "Analizează playlistul"
+      },
+      "badge": {
+        "analysing": "Se analizează…",
+        "queued": "Așteaptă analiza",
+        "failed": "Nu s-a putut analiza",
+        "key": "Tonalitate: {{key}} ({{camelot}})",
+        "drop": "Drop la {{time}}",
+        "loudness": "Volum: {{db}} dB",
+        "lyrics-timed": "Părți cântate: din versurile sincronizate",
+        "lyrics-guessed": "Părți cântate: deduse din audio",
+        "lyrics-none": "Părți cântate: necunoscute"
+      }
+    },
+    "sound": {
+      "name": "Sunet",
+      "description": "Un egalizator pentru tot ce se aude: butoane de mixer DJ (câștig, joase, medii, înalte, filtru) și un EQ cu 10 benzi. Se deschide cu Cmd+Shift+S (Ctrl+Shift+S pe Windows și Linux). Mâna stângă: A/D alege un buton, W/S îl rotește; mâna dreaptă: ←/→ alege, ↑/↓ rotește.",
+      "panel": {
+        "on": "Pornit",
+        "close": "Închide",
+        "preset": "Presetare",
+        "custom": "Personalizat",
+        "reset": "Resetează",
+        "equalizer": "Egalizator",
+        "preamp": "Câștig",
+        "bass": "Joase",
+        "mid": "Medii",
+        "treble": "Înalte",
+        "filter": "Filtru",
+        "off": "Oprit",
+        "low-pass": "LP {{frequency}}",
+        "high-pass": "HP {{frequency}}",
+        "engaged": "A/B pornit",
+        "standby": "A/B oprit",
+        "fade-in": "Fade in",
+        "fade-out": "Fade out",
+        "keys-left": "A: A/D alege · W/S rotește",
+        "keys-right": "B: ←/→ alege · ↑/↓ rotește",
+        "live": "Activ",
+        "use": "Clic pentru a folosi",
+        "fade-switch": "Comutare",
+        "hint": "{{shortcut}} sau Esc închide"
+      },
+      "presets": {
+        "flat": "Plat",
+        "bass-boost": "Bas accentuat",
+        "bass-cut": "Bas redus",
+        "treble-boost": "Înalte accentuate",
+        "treble-cut": "Înalte reduse",
+        "vocal": "Voce",
+        "rock": "Rock",
+        "pop": "Pop",
+        "electronic": "Electronică",
+        "hip-hop": "Hip-hop",
+        "jazz": "Jazz",
+        "classical": "Clasică",
+        "acoustic": "Acustică"
+      }
     },
     "sponsorblock": {
       "description": "Treci automat peste părțile non-muzicale precum intro/outro sau părți din video-ul melodiei, când nu se aude melodia",

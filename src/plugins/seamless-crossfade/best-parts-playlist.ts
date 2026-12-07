@@ -36,7 +36,7 @@ const SHUFFLE_ICON =
 type WithData = HTMLElement & { data?: unknown };
 
 /** The playlist an open menu belongs to, if it is a playlist/album menu. */
-const menuPlaylist = (listbox: Element) => {
+export const menuPlaylist = (listbox: Element) => {
   for (const item of listbox.children) {
     const data = (item as WithData).data as
       | {
@@ -160,7 +160,7 @@ const seconds = (duration: string | undefined) => {
 };
 
 /** Every song of a playlist. */
-const playlistTracks = async (playlistId: string) => {
+export const playlistTracks = async (playlistId: string) => {
   const tracks: Track[] = [];
   let json = await innertube('browse', {
     browseId: `VL${playlistId.replace(/^VL/, '')}`,

@@ -1,5 +1,5 @@
 import { deepmerge } from 'deepmerge-ts';
-import { rendererPlugins } from 'virtual:plugins';
+import { rendererPlugins, replaceRendererPlugin } from 'virtual:plugins';
 
 import { t } from '@/i18n';
 import { LoggerPrefix, startPlugin, stopPlugin } from '@/utils';
@@ -126,6 +126,22 @@ export const loadAllRendererPlugins = async () => {
       }
     }
   }
+};
+
+/**
+ * Dev (hot update): use this new version of a plugin, without reloading
+ * the page. A running plugin is stopped (old version) and started again
+ * (new version). Whether it was running.
+ */
+export const hotSwapRendererPlugin = async (
+  id: string,
+  plugin: PluginDef<unknown, unknown, unknown>,
+) => {
+  const wasLoaded = !!loadedPluginMap[id];
+  if (wasLoaded) await forceUnloadRendererPlugin(id);
+  await replaceRendererPlugin(id, plugin);
+  if (wasLoaded) await forceLoadRendererPlugin(id);
+  return wasLoaded;
 };
 
 export const unloadAllRendererPlugins = async () => {

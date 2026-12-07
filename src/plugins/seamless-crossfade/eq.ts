@@ -2,7 +2,11 @@
  * How the two songs' sound is shaped during a transition: a 3-band EQ
  * (like a DJ mixer's) and a high-pass / low-pass filter, per song.
  */
-import type { TransitionStyle } from './settings';
+import {
+  STOP_FILTER_BRAKE,
+  STOP_FILTER_OUT,
+  type TransitionStyle,
+} from './settings';
 
 export interface Shape {
   /** Band gains, in dB. */
@@ -95,8 +99,12 @@ export const outgoingShape = (
       };
     }
     case 'stop-filter': {
-      // Narrowed to the voice range (no bass, no highs), quickly.
-      const share = Math.min(1, progress * 3);
+      // Narrowed to the voice range (no bass, no highs) over its filter
+      // out; it stays narrowed through the tape stop.
+      const share = Math.min(
+        1,
+        (progress * (STOP_FILTER_OUT + STOP_FILTER_BRAKE)) / STOP_FILTER_OUT,
+      );
       return {
         ...FLAT,
         low: KILL * share,
@@ -104,6 +112,13 @@ export const outgoingShape = (
         lowPass: sweep(OPEN_LOW_PASS, VOICE_HIGH, share),
       };
     }
+    case 'fireworks':
+      // Its bass goes under the boom; it sinks behind the fireworks.
+      return {
+        ...FLAT,
+        low: KILL * Math.min(1, progress * 8),
+        lowPass: sweep(OPEN_LOW_PASS, 2500, progress),
+      };
     case 'loop-out':
       // The loop fades out, thinning out in its second half.
       return {

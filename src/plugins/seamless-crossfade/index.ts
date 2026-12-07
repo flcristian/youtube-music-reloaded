@@ -148,6 +148,8 @@ export default createPlugin<
       this.crossfader.loopOut = (element, after, length) =>
         leveler.loop(element, after, length);
       this.crossfader.holdLoop = (element, held) => leveler.hold(element, held);
+      this.crossfader.fireworks = (seconds, volume) =>
+        leveler.fireworks(seconds, volume);
       this.mirrors.onDispose = (audio) => leveler.release(audio);
       this.crossfader.transitionFor = (videoId, consume) =>
         parts.transitionFor(videoId, consume);

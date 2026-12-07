@@ -16,6 +16,7 @@ import solidPlugin from 'vite-plugin-solid';
 import { i18nImporter } from './vite-plugins/i18n-importer.mjs';
 import { pluginVirtualModuleGenerator } from './vite-plugins/plugin-importer.mjs';
 import pluginLoader from './vite-plugins/plugin-loader.mjs';
+import { skipUnchangedRebuild } from './vite-plugins/skip-unchanged-rebuild.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -141,6 +142,8 @@ export default defineConfig(({ mode }) => {
   };
 
   if (isDev) {
+    mainConfig.plugins?.push(skipUnchangedRebuild());
+    preloadConfig.plugins?.push(skipUnchangedRebuild());
     mainConfig.plugins?.push(
       Inspect({
         build: true,

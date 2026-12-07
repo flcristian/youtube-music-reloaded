@@ -18,12 +18,14 @@
  * louder or quieter the part that plays is than the whole song (measured
  * on the waveform's decode).
  */
+import { masterInput } from '@/plugins/utils/renderer/master-bus';
 import {
   loudnessCache,
   rangeLoudness,
 } from '@/plugins/waveform-seekbar/loudness';
 
 import { FLAT, HIGH_HZ, LOW_HZ, MID_HZ, type Shape } from './eq';
+import { type Fireworks, playFireworks, prepareFireworks } from './fireworks';
 import { LOOP_PROCESSOR, loadLoopWorklet } from './loop-worklet';
 
 import type { MusicPlayer } from '@/types/music-player';
@@ -73,6 +75,13 @@ export class Leveler {
       all: AudioNode[];
     }
   >();
+  /**
+   * The value each shaping parameter was last sent to. `param.value` lags
+   * a scheduled change by a few milliseconds, so comparing with it could
+   * skip a reset (to no filter) sent right after a change: the filter
+   * would then stay on.
+   */
+  private readonly targets = new WeakMap<AudioParam, number>();
   /** Whether the loop worklet is loaded. */
   private loopReady = false;
   private video?: HTMLVideoElement;
@@ -151,8 +160,10 @@ export class Leveler {
     const now = this.context.currentTime;
     // Quick, but without clicks.
     const set = (param: AudioParam, value: number) => {
-      if (Math.abs(param.value - value) > 1e-3) {
+      const last = this.targets.get(param) ?? param.value;
+      if (Math.abs(last - value) > 1e-3) {
         param.setTargetAtTime(value, now, 0.02);
+        this.targets.set(param, value);
       }
     };
     set(nodes.low.gain, shape.low);
@@ -282,6 +293,12 @@ export class Leveler {
     return Math.min(MAX_BOOST, Math.max(-MAX_CUT, wanted - youtube));
   }
 
+  /** The "Fireworks" transition's sound, into the output (limited). */
+  fireworks(seconds: number, volume: number): Fireworks | undefined {
+    if (!this.context || !this.input) return undefined;
+    return playFireworks(this.context, this.input, seconds, volume);
+  }
+
   /** Limiter (and its makeup correction) in front of the speakers. */
   private buildGraph(context: AudioContext) {
     const limiter = context.createDynamicsCompressor();
@@ -295,9 +312,10 @@ export class Leveler {
     const makeup = context.createGain();
     makeup.gain.value = fromDb(0.6 * fullRange);
     limiter.connect(makeup);
-    makeup.connect(context.destination);
+    makeup.connect(masterInput(context));
     this.input = limiter;
     this.context = context;
+    prepareFireworks(context);
     loadLoopWorklet(context)
       .then(() => {
         this.loopReady = true;
@@ -319,7 +337,7 @@ export class Leveler {
       // The app's own: take it off its direct line to the speakers.
       source = this.sharedSource;
       try {
-        source.disconnect(context.destination);
+        source.disconnect(masterInput(context));
       } catch {}
     } else {
       source = context.createMediaElementSource(element);

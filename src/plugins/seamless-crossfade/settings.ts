@@ -9,7 +9,8 @@ export type TransitionStyle =
   | 'echo-out'
   | 'loop-out'
   | 'filter-stop'
-  | 'stop-filter';
+  | 'stop-filter'
+  | 'fireworks';
 
 export const TRANSITION_STYLES: TransitionStyle[] = [
   'fade',
@@ -20,6 +21,7 @@ export const TRANSITION_STYLES: TransitionStyle[] = [
   'loop-out',
   'filter-stop',
   'stop-filter',
+  'fireworks',
 ];
 
 /** A transition chosen for one song (in "Play from…"). */
@@ -41,17 +43,30 @@ export const STYLE_LENGTHS: Record<
   'echo-out': { min: 1, max: 16, step: 0.5, value: 4 },
   'loop-out': { min: 2, max: 30, step: 1, value: 8 },
   'filter-stop': { min: 8, max: 40, step: 1, value: 16 },
-  // Its length is the next song's filter-in only.
-  'stop-filter': { min: 2, max: 30, step: 0.5, value: 6 },
+  // The whole of it: filter out, tape stop, pause, then the filter-in.
+  'stop-filter': { min: 5.5, max: 35, step: 0.5, value: 10.5 },
+  // A boom, then fireworks while the next song comes in; they end with it.
+  'fireworks': { min: 3, max: 15, step: 0.5, value: 5 },
 };
 
 /** Filter + tape stop: the tape stop at its end, in seconds. */
 export const FILTER_STOP_BRAKE = 2.5;
 
+/**
+ * Tape stop + filter in, in seconds: the outgoing song filters out (and
+ * drops to `STOP_FILTER_LEVEL`), then tape-stops, then a pause; the rest
+ * of the transition is the next song's filter-in.
+ */
+export const STOP_FILTER_OUT = 3;
+export const STOP_FILTER_BRAKE = 0.5;
+export const STOP_FILTER_PAUSE = 1;
+/** Its volume when the tape stop starts (share of where it was). */
+export const STOP_FILTER_LEVEL = 0.65;
+
 /** A transition's length, at least its style's shortest. */
 export const lengthFor = (style: TransitionStyle, seconds: number) =>
-  style === 'filter-stop'
-    ? Math.max(STYLE_LENGTHS['filter-stop'].min, seconds)
+  style === 'filter-stop' || style === 'stop-filter'
+    ? Math.max(STYLE_LENGTHS[style].min, seconds)
     : seconds;
 
 export type SeamlessCrossfadeConfig = {

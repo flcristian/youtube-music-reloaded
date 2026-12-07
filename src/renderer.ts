@@ -4,6 +4,8 @@ import 'mdui/mdui.css';
 import 'mdui';
 
 import { loadI18n, setLanguage, t as i18t } from '@/i18n';
+import { LoggerPrefix } from '@/utils';
+import { masterInput } from '@/plugins/utils/renderer/master-bus';
 import {
   defaultTrustedTypePolicy,
   registerWindowDefaultTrustedTypePolicy,
@@ -15,6 +17,7 @@ import {
   forceUnloadRendererPlugin,
   getAllLoadedRendererPlugins,
   getLoadedRendererPlugin,
+  hotSwapRendererPlugin,
   loadAllRendererPlugins,
 } from './loader/renderer';
 import { startingPages } from './providers/extracted-data';
@@ -312,7 +315,7 @@ async function onApiLoaded() {
   const video = document.querySelector('video')!;
   const audioContext = new AudioContext();
   const audioSource = audioContext.createMediaElementSource(video);
-  audioSource.connect(audioContext.destination);
+  audioSource.connect(masterInput(audioContext));
 
   for (const [id, plugin] of Object.entries(getAllLoadedRendererPlugins())) {
     if (typeof plugin.renderer !== 'function') {
@@ -467,6 +470,42 @@ const main = async () => {
       }
     }
   });
+
+  // Dev: a changed plugin is swapped in place (the music keeps playing).
+  // One at a time; if a swap fails, back to reloading the page.
+  if ((import.meta as ImportMeta & { hot?: unknown }).hot) {
+    let swapping = Promise.resolve();
+    window.addEventListener('peard:plugin-hot-update', (event) => {
+      const { id, plugin } = (
+        event as CustomEvent<{
+          id: string;
+          plugin: Parameters<typeof hotSwapRendererPlugin>[1];
+        }>
+      ).detail;
+      swapping = swapping
+        .then(async () => {
+          const running = await hotSwapRendererPlugin(id, plugin);
+          const swapped = getLoadedRendererPlugin(id);
+          if (
+            running &&
+            api &&
+            swapped &&
+            typeof swapped.renderer !== 'function'
+          ) {
+            await swapped.renderer?.onPlayerApiReady?.call(
+              swapped.renderer,
+              api,
+              createContext(id),
+            );
+          }
+          console.log(LoggerPrefix, `Hot-swapped plugin: ${id}`);
+        })
+        .catch((error) => {
+          console.error(LoggerPrefix, `Hot swap of ${id} failed`, error);
+          location.reload();
+        });
+    });
+  }
 
   window.ipcRenderer.on(
     'config-changed',

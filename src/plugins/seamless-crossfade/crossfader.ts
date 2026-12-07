@@ -23,8 +23,14 @@ import {
   type TransitionStyle,
   FILTER_STOP_BRAKE,
   lengthFor,
+  STOP_FILTER_BRAKE,
+  STOP_FILTER_LEVEL,
+  STOP_FILTER_OUT,
+  STOP_FILTER_PAUSE,
+  STYLE_LENGTHS,
 } from './settings';
 
+import type { Fireworks } from './fireworks';
 import type { MirrorManager, StreamMirror } from './mirror';
 import type { GetState } from '@/types/datahost-get-state';
 import type { MusicPlayer } from '@/types/music-player';
@@ -36,6 +42,14 @@ const AUTO_SKIP_WINDOW = 1500;
 /** How long a requested "Play from…" may take to reach the player. */
 const JUMP_WINDOW = 5000;
 const TICK_MS = 30;
+/**
+ * Fireworks: the outgoing song drops to this share of its volume over the
+ * first `FIREWORKS_DUCK` seconds (under the boom), then fades out; the
+ * next song comes in once `FIREWORKS_IN_FROM` of the transition is past.
+ */
+const FIREWORKS_LEVEL = 0.35;
+const FIREWORKS_DUCK = 0.3;
+const FIREWORKS_IN_FROM = 0.3;
 /**
  * Automatic crossfade: the outgoing song's mirror starts this many seconds
  * before the skip, muted and kept in step with the player, so at the skip
@@ -91,14 +105,6 @@ const ECHO_BEATS = 8;
 const ECHO_MIN = 2;
 const ECHO_MAX = 8;
 const ECHO_DEFAULT = 4;
-/** Tape stop + filter in: the voice-only part, in beats and seconds… */
-const VOICE_BEATS = 4;
-const VOICE_MIN = 1.5;
-const VOICE_MAX = 3;
-/** …and the pause after the stop, in beats and seconds. */
-const PAUSE_BEATS = 1;
-const PAUSE_MIN = 0.3;
-const PAUSE_MAX = 0.8;
 /** Drop sync: not worth skipping less than this much of an intro (s). */
 const MIN_DROP_SKIP = 3;
 /** Loop out: the longest loop, in beats (a bar). */
@@ -222,6 +228,8 @@ export class Crossfader {
   private fadeIn?: {
     /** ms spent waiting for the next song to start (not counting pauses). */
     waited: number;
+    /** ms it has stood still since its fade-in started (not counting pauses). */
+    stalled: number;
     /** ms of fade-in actually played (not counting pauses). */
     elapsed?: number;
     duration: number;
@@ -257,6 +265,8 @@ export class Crossfader {
   private incomingProgress?: number;
   /** The outgoing mirror, playing muted ahead of an automatic skip. */
   private preroll?: { audio: HTMLAudioElement; cancel: () => void };
+  /** The fireworks sound of a running "Fireworks" transition. */
+  private fireworksSound?: Fireworks;
 
   constructor(
     private readonly api: MusicPlayer,
@@ -332,6 +342,8 @@ export class Crossfader {
   loopOut?: (element: HTMLMediaElement, after: number, length: number) => boolean;
   /** Pause or resume an element's loop. */
   holdLoop?: (element: HTMLMediaElement, held: boolean) => void;
+  /** Play the fireworks sound for `seconds`, at `volume` (0 to 1). */
+  fireworks?: (seconds: number, volume: number) => Fireworks | undefined;
 
   /** The transition into `incoming`: its style and length (seconds). */
   private transitionInto(
@@ -370,6 +382,7 @@ export class Crossfader {
 
   /** Stop every outgoing song and settle the incoming one at full volume. */
   private cancelAll() {
+    this.stopFireworks();
     for (const tail of this.tails) tail.stop();
     this.finishFadeIn();
   }
@@ -482,10 +495,11 @@ export class Crossfader {
         time,
       );
       // Echoes and loops carry on past the end of the song's audio.
-      // Tape stop + filter in: the outgoing song's part comes first (voice
-      // only, the stop, a pause); `fade` is the next song's filter-in.
+      // Tape stop + filter in: the outgoing song's part comes first (filter
+      // out, the stop, a pause); the rest of `fade` is the next song's
+      // filter-in.
       const stopFirst =
-        style === 'stop-filter' ? this.stopThenFilter() : undefined;
+        style === 'stop-filter' ? this.stopThenFilter(fade) : undefined;
       const outLength = stopFirst ? stopFirst.out : fade;
       const pastEnd = style === 'echo-out' || style === 'loop-out';
       const tailLength = pastEnd
@@ -523,10 +537,17 @@ export class Crossfader {
       if (outgoing) {
         this.lastTransition = {
           style,
-          length: stopFirst ? stopFirst.out + stopFirst.pause + fade : fade,
+          length: fade,
           startedAt: performance.now(),
           outgoing: { videoId: outgoing.videoId, audio: mirror.audio, shift: outgoing.shift },
         };
+      }
+      if (style === 'fireworks') {
+        this.stopFireworks();
+        this.fireworksSound = this.fireworks?.(
+          fade,
+          video.muted ? 0 : target,
+        );
       }
       this.playTail(mirror, {
         time,
@@ -540,7 +561,7 @@ export class Crossfader {
       });
       this.startFadeIn(
         target,
-        fade,
+        stopFirst ? stopFirst.filterIn : fade,
         fadeFor(settings),
         // From its drop instead (asked for by the song's start below).
         dropped ? undefined : jump?.startAt,
@@ -639,13 +660,23 @@ export class Crossfader {
           : 0;
       // Tape stop: stays up while it slows down, gone as it stops.
       // Filter + tape stop: the filter thins it out, then the same stop.
+      // Tape stop + filter in: down to `STOP_FILTER_LEVEL` as it filters
+      // out, then the same stop from there.
+      const stopped =
+        1 - (Math.max(0, (progress - brakeFrom) / (1 - brakeFrom)) ** 4);
       const level = late
         ? 1
-        : brake
+        : options.style === 'fireworks'
+          ? fireworksLevel(progress)
+          : brake
           ? 1 - (progress ** 4)
-          : stopAtEnd
-            ? 1 - (Math.max(0, (progress - brakeFrom) / (1 - brakeFrom)) ** 4)
-            : options.curve.out(progress);
+          : options.style === 'stop-filter'
+            ? progress < brakeFrom
+              ? 1 - ((1 - STOP_FILTER_LEVEL) * (progress / brakeFrom))
+              : STOP_FILTER_LEVEL * stopped
+            : stopAtEnd
+              ? stopped
+              : options.curve.out(progress);
       const value = options.startVolume * scale * level;
       return Math.min(1, Math.max(0, value));
     };
@@ -655,9 +686,22 @@ export class Crossfader {
     const stopAtEnd =
       options.style === 'filter-stop' || options.style === 'stop-filter';
     const brakeFrom = stopAtEnd
-      ? Math.max(0, 1 - (FILTER_STOP_BRAKE / options.length))
+      ? Math.max(
+          0,
+          1 -
+            ((options.style === 'stop-filter'
+              ? STOP_FILTER_BRAKE
+              : FILTER_STOP_BRAKE) /
+              options.length),
+        )
       : 1;
     let braking: { rate: number } | undefined;
+    // Fireworks: down under the boom, then fading out to the end.
+    const duck = Math.min(0.5, FIREWORKS_DUCK / options.length);
+    const fireworksLevel = (progress: number) =>
+      progress < duck
+        ? 1 - ((1 - FIREWORKS_LEVEL) * (progress / duck))
+        : FIREWORKS_LEVEL * (1 - ((progress - duck) / (1 - duck)));
 
     let elapsed = 0;
     let last = performance.now();
@@ -672,7 +716,7 @@ export class Crossfader {
       last = now;
       const own = Math.min(1, elapsed / 1000 / options.length);
       progress =
-        brake || stopAtEnd
+        brake || stopAtEnd || options.style === 'fireworks'
           ? own
           : Math.max(progress, this.outgoingProgress(options.curve, own));
       if (brake) {
@@ -736,7 +780,7 @@ export class Crossfader {
     let hold: { at: number; waited: number; back: boolean } | undefined;
     this.shape?.(video, incomingShape(style, 0));
     this.target = target;
-    this.fadeIn = { waited: 0, duration, curve };
+    this.fadeIn = { waited: 0, stalled: 0, duration, curve };
     this.incomingProgress = undefined;
     this.cancelFadeIn?.();
     this.holdVolume();
@@ -798,13 +842,29 @@ export class Crossfader {
           setVolume(video, 0);
           return true;
         }
-      } else if (playing) {
+      } else if (!video.paused && !video.seeking) {
+        // Once it has started, it carries on wherever the song is: seeking
+        // it back before its chosen start must not freeze the fade (and
+        // its filter) halfway.
         fadeIn.elapsed += dt;
+        fadeIn.stalled = 0;
+      } else if (!this.userPaused) {
+        // Stuck (not paused by the user): finish it rather than stay faded.
+        fadeIn.stalled += dt;
+        if (fadeIn.stalled > NEXT_SONG_TIMEOUT) {
+          this.finishFadeIn();
+          return false;
+        }
       }
 
       const progress = Math.min(1, fadeIn.elapsed / 1000 / fadeIn.duration);
       this.incomingProgress = progress;
-      setVolume(video, this.userVolume() * fadeIn.curve.in(progress));
+      // Fireworks: it comes in once the boom has gone by.
+      const heard =
+        this.style === 'fireworks'
+          ? Math.max(0, (progress - FIREWORKS_IN_FROM) / (1 - FIREWORKS_IN_FROM))
+          : progress;
+      setVolume(video, this.userVolume() * fadeIn.curve.in(heard));
       this.shape?.(video, incomingShape(this.style, progress));
       if (progress < 1) return true;
       this.finishFadeIn();
@@ -848,11 +908,17 @@ export class Crossfader {
     this.api.setVolume(this.api.getVolume());
   }
 
+  private stopFireworks() {
+    this.fireworksSound?.stop();
+    this.fireworksSound = undefined;
+  }
+
   private readonly onPause = () => {
     // A song change doesn't fire `pause` (and has no src at that point);
     // this is the user pausing: freeze the outgoing songs with the player.
     if (!this.video.getAttribute('src')) return;
     this.userPaused = true;
+    this.stopFireworks();
     for (const tail of this.tails) tail.pause();
   };
 
@@ -991,6 +1057,7 @@ export class Crossfader {
         ? Math.min(ECHO_MAX, Math.max(ECHO_MIN, (ECHO_BEATS * 60) / tempo.bpm))
         : ECHO_DEFAULT;
     }
+    if (style === 'fireworks') return STYLE_LENGTHS.fireworks.value;
     if (style === 'tape-stop') {
       const tempo = videoId ? tempoCache.get(videoId) : undefined;
       return tempo
@@ -1007,16 +1074,14 @@ export class Crossfader {
   }
 
   /**
-   * Tape stop + filter in, for the playing song: how long it plays on
-   * (voice only, then the tape stop) and the pause before the next one.
+   * Tape stop + filter in, a `length`-second transition: how long the
+   * playing song plays on (filter out, then the tape stop), the pause, and
+   * the rest: the next song's filter-in.
    */
-  private stopThenFilter() {
-    const videoId = this.playing?.videoId;
-    const tempo = videoId ? tempoCache.get(videoId) : undefined;
-    const beat = tempo ? 60 / tempo.bpm : 0.5;
-    const voice = Math.min(VOICE_MAX, Math.max(VOICE_MIN, VOICE_BEATS * beat));
-    const pause = Math.min(PAUSE_MAX, Math.max(PAUSE_MIN, PAUSE_BEATS * beat));
-    return { out: voice + FILTER_STOP_BRAKE, pause };
+  private stopThenFilter(length: number) {
+    const out = STOP_FILTER_OUT + STOP_FILTER_BRAKE;
+    const pause = STOP_FILTER_PAUSE;
+    return { out, pause, filterIn: Math.max(0.5, length - out - pause) };
   }
 
   /**
@@ -1074,7 +1139,7 @@ export class Crossfader {
       settings.autoDuration,
     );
     return planned.style === 'stop-filter'
-      ? this.stopThenFilter().out
+      ? this.stopThenFilter(planned.length).out
       : planned.length;
   }
 
@@ -1102,7 +1167,7 @@ export class Crossfader {
     // Tape stop + filter in: the playing song stops at its end.
     const fade =
       planned.style === 'stop-filter'
-        ? this.stopThenFilter().out
+        ? this.stopThenFilter(planned.length).out
         : planned.length;
     const time = video.currentTime;
     const songStart = time - api.getCurrentTime();

@@ -186,6 +186,7 @@ export const renderSettings = (
       { value: 'loop-out', label: t(key('style.loop-out')) },
       { value: 'filter-stop', label: t(key('style.filter-stop')) },
       { value: 'stop-filter', label: t(key('style.stop-filter')) },
+      { value: 'fireworks', label: t(key('style.fireworks')) },
     ],
     onChange: (value) => save({ transitionStyle: value }),
   });

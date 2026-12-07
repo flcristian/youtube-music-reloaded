@@ -29,6 +29,8 @@ declare const ytcfg: { get: (key: string) => unknown };
 
 interface SongDetails {
   title: string;
+  /** Its artist (the uploading channel's name). */
+  artist: string;
   length: number;
   thumbnail?: string;
 }
@@ -59,6 +61,7 @@ export const fetchDetails = async (videoId: string): Promise<SongDetails> => {
   const json = (await response.json()) as {
     videoDetails?: {
       title?: string;
+      author?: string;
       lengthSeconds?: string;
       thumbnail?: { thumbnails?: { url: string; width: number }[] };
     };
@@ -71,13 +74,14 @@ export const fetchDetails = async (videoId: string): Promise<SongDetails> => {
   );
   return {
     title: details.title ?? '',
+    artist: details.author ?? '',
     length: Number(details.lengthSeconds) || 0,
     thumbnail: largest?.url,
   };
 };
 
 /** The song a menu belongs to, from its "Play next"/"Add to queue" item. */
-const menuVideoId = (listbox: Element) => {
+export const menuVideoId = (listbox: Element) => {
   for (const item of listbox.children) {
     const data = (item as HTMLElement & { data?: unknown }).data as
       | {
