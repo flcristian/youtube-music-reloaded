@@ -973,7 +973,6 @@
           "low-pass-sweep": "Low-pass sweep",
           "echo-throw": "Echo throw",
           "reverb-wash": "Reverb wash",
-          "beat-roll": "Beat roll",
           "trance-gate": "Trance gate",
           "flanger": "Flanger",
           "noise-riser": "Noise riser",
@@ -1028,9 +1027,9 @@
           "flanger": "Flanger",
           "riser": "Riser",
           "gate": "Gate",
-          "roll": "Roll",
           "mute": "Silence",
-          "steam": "Steam"
+          "steam": "Steam",
+          "boost": "Bass boost"
         },
         "combos-title": "Combos",
         "directions": {

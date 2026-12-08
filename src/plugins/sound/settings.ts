@@ -34,7 +34,6 @@ export const AUTO_DJ_SINGLE_MOVES = [
   'bass-cut',
   'echo-throw',
   'reverb-wash',
-  'beat-roll',
   'trance-gate',
   'flanger',
   'noise-riser',

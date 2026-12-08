@@ -5,8 +5,7 @@
  *   it plays, and a song light on bass (or dull, or harsh) is corrected
  *   towards a typical club mix;
  * - now and then, going into a new phrase, a DJ move (filters, a bass cut,
- *   echo, reverb, a beat roll, a gate, a flanger, a noise riser, a beat
- *   of silence) or a combo of several, shaped by the
+ *   echo, reverb, a gate, a flanger, a noise riser, a beat of silence) or a combo of several, shaped by the
  *   music: a big change at the phrase start gets a longer, deeper build, a
  *   punchy return and the big combos; a small one a short, light move that
  *   eases back.
@@ -34,7 +33,6 @@ import {
   tempoCache,
 } from '@/plugins/waveform-seekbar/tempo';
 
-import { loadRollWorklet, ROLL_PROCESSOR, type RollSegment } from './roll-worklet';
 import { AUTO_DJ_MOVES, type Move, type SoundSettings } from './settings';
 
 import type { MusicPlayer } from '@/types/music-player';
@@ -104,21 +102,21 @@ export type Effect =
   | 'highPass'
   | 'lowPass'
   | 'kill'
+  | 'boost'
   | 'echo'
   | 'reverb'
   | 'flanger'
   | 'riser'
   | 'steam'
   | 'gate'
-  | 'roll'
   | 'mute';
 
 /**
  * One layer of a move: what it does, how far (light to deep: Hz for the
- * filters, dB for the bass cut, a level for the sends, the gate's floor, the
- * roll's first slice in beats), over which beats before the phrase start
- * (`span`: its last beats only, `stopBefore`: it's done this many beats
- * early) and how long it rings on after (beats).
+ * filters, dB for the bass cut / boost, a level for the sends, the gate's
+ * floor), over which beats before the phrase start (`span`: its last beats
+ * only, `stopBefore`: it's done this many beats early) and how long it
+ * rings on after (beats).
  */
 interface Layer {
   effect: Effect;
@@ -129,6 +127,18 @@ interface Layer {
   ring?: number;
   /** The bass cut: fading out over the whole build (not its first beat). */
   slow?: boolean;
+  /**
+   * The bass boost: `light` / `deep` are the total lift wanted (counting the
+   * auto EQ's and the sound panel's), not added on top.
+   */
+  total?: boolean;
+  /** Beats it takes back after the phrase start (default: the move's). */
+  back?: number;
+  /**
+   * The gate: pumping (each step dips smoothly and swells back, sneaking in
+   * over its first stretch) instead of chopping on and off.
+   */
+  soft?: boolean;
 }
 
 /**
@@ -163,10 +173,19 @@ const RECIPES: Record<Move, Recipe> = {
     { effect: 'lowPass', light: 1400, deep: 450 },
     { builds: [4, 8, 8, 16], punchy: 2, smooth: 8, weight: 2, fits: ['same', 'down'] },
   ),
-  'low-pass-sweep': single(
-    { effect: 'lowPass', light: 900, deep: 250 },
-    { builds: [8, 16, 16, 32], punchy: 4, smooth: 16, weight: 2, fits: ['down'] },
-  ),
+  // The top closes slowly while the bass lifts a little (the kick comes
+  // through the muffle).
+  'low-pass-sweep': {
+    layers: [
+      { effect: 'lowPass', light: 900, deep: 250 },
+      { effect: 'boost', light: 2, deep: 3 },
+    ],
+    builds: [8, 16, 16, 32],
+    punchy: 4,
+    smooth: 16,
+    weight: 2,
+    fits: ['down'],
+  },
   'high-pass-build': single(
     { effect: 'highPass', light: 300, deep: 1100 },
     { builds: [8, 16, 16, 32], punchy: 0.5, smooth: 8, weight: 1, fits: ['up'] },
@@ -183,10 +202,6 @@ const RECIPES: Record<Move, Recipe> = {
     { effect: 'reverb', light: 0.3, deep: 0.75, ring: 4 },
     { builds: [4, 8, 8, 16], punchy: 0.1, smooth: 2, weight: 1, fits: ['down'] },
   ),
-  'beat-roll': single(
-    { effect: 'roll', light: 1, deep: 0.5 },
-    { builds: [2, 4, 4, 8], punchy: 0.1, smooth: 0.1, weight: 1, fits: ['up'] },
-  ),
   'trance-gate': single(
     { effect: 'gate', light: 0.45, deep: 0.05 },
     { builds: [4, 8, 8, 16], punchy: 0.1, smooth: 0.5, weight: 1, fits: ['up'] },
@@ -195,10 +210,19 @@ const RECIPES: Record<Move, Recipe> = {
     { effect: 'flanger', light: 0.35, deep: 0.7 },
     { builds: [8, 16, 16, 32], punchy: 2, smooth: 8, weight: 1, fits: ['same'] },
   ),
-  'noise-riser': single(
-    { effect: 'riser', light: 0.05, deep: 0.12 },
-    { builds: [8, 16, 16, 32], punchy: 0.1, smooth: 0.25, weight: 1, fits: ['up'] },
-  ),
+  // Noise rising, the bass pumped up hard under it; the drop hits with it,
+  // and it eases back over 2 bars.
+  'noise-riser': {
+    layers: [
+      { effect: 'riser', light: 0.05, deep: 0.12 },
+      { effect: 'boost', light: 7, deep: 8, total: true, back: 8 },
+    ],
+    builds: [8, 16, 16, 32],
+    punchy: 0.1,
+    smooth: 0.25,
+    weight: 1,
+    fits: ['up'],
+  },
   // The pressure builds: the bass drains away and the top closes a little
   // while a hiss of steam (and a quiet riser) rises, then the drop slams
   // back in, bass and all.
@@ -231,7 +255,7 @@ const RECIPES: Record<Move, Recipe> = {
   'gate-build': {
     layers: [
       { effect: 'highPass', light: 250, deep: 800 },
-      { effect: 'gate', light: 0.4, deep: 0.05, span: 8 },
+      { effect: 'gate', light: 0.4, deep: 0.15, span: 8, soft: true },
     ],
     builds: [8, 16, 16],
     punchy: 0.5,
@@ -260,16 +284,27 @@ export const moveLayers = (move: Move) =>
   RECIPES[move].layers.map((layer) => layer.effect);
 
 /** Gliding effects: where each rests (filters open, no cut, no send). */
-type Glided = 'highPass' | 'lowPass' | 'kill' | 'echo' | 'reverb' | 'flanger';
+type Glided =
+  | 'highPass'
+  | 'lowPass'
+  | 'kill'
+  | 'boost'
+  | 'echo'
+  | 'reverb'
+  | 'flanger';
 const REST: Record<Glided, number> = {
   highPass: 30,
   lowPass: 20_000,
   kill: 0,
+  boost: 0,
   echo: 0,
   reverb: 0,
   flanger: 0,
 };
 const GLIDED = new Set<Effect>(Object.keys(REST) as Glided[]);
+/** The moves' bass boost: a shelf under this (Hz); never above this in all (dB). */
+const BOOST_HZ = 110;
+const MAX_LIFT = 8;
 const LOG_EFFECTS = new Set<Effect>(['highPass', 'lowPass']);
 /** The noise riser's band: from, and up to (light, deep). */
 const RISER_FROM = 400;
@@ -284,16 +319,37 @@ const STEAM_TO: [number, number] = [4000, 7000];
 const FLANGER_DELAY = 0.004;
 const FLANGER_SWEEP = 0.003;
 /**
- * The shortest gate chop / roll slice (s): faster than this flutters
+ * The shortest gate chop (s): faster than this flutters
  * (sounds like a glitch, not a rhythm). Fast songs chop in longer notes.
  */
 const MIN_CHOP = 0.14;
 
 /** The longest note (beats: 1, 1/2, 1/4) still this long or longer. */
-const chopBeats = (beat: number, smallest = 0.25) => {
+const chopBeats = (beat: number, smallest = 0.25, shortest = MIN_CHOP) => {
   let note = 1;
-  while (note / 2 >= smallest && (note / 2) * beat >= MIN_CHOP) note /= 2;
+  while (note / 2 >= smallest && (note / 2) * beat >= shortest) note /= 2;
   return note;
+};
+/** Pumping is smooth: it can go this fast (s) without fluttering. */
+const MIN_PUMP = 0.085;
+
+/**
+ * A pumping gate's step (s) at `time` into it (`seconds` long): every beat,
+ * then every half beat, then every quarter (as fast as the tempo allows),
+ * each stage starting on a whole beat; the first takes about half of it.
+ */
+const pumpStep = (beat: number, seconds: number) => {
+  const finest = chopBeats(beat, 0.25, MIN_PUMP);
+  const notes: number[] = [];
+  for (let note = 1; note >= finest; note /= 2) notes.push(note);
+  const beats = Math.round(seconds / beat);
+  const shares = notes.length === 1 ? [1] : notes.length === 2 ? [0.6, 1] : [0.5, 0.8, 1];
+  const ends = shares.map((share) => Math.round(share * beats) * beat);
+  return (time: number) => {
+    const stage = ends.findIndex((end) => time < end - 1e-6);
+    const index = stage === -1 ? notes.length - 1 : stage;
+    return { step: notes[index] * beat, from: index ? ends[index - 1] : 0 };
+  };
 };
 
 /**
@@ -409,6 +465,7 @@ interface Nodes {
   bass: BiquadFilterNode;
   treble: BiquadFilterNode;
   kill: BiquadFilterNode;
+  boost: BiquadFilterNode;
   highPass: BiquadFilterNode;
   lowPass: BiquadFilterNode;
   echoSend: GainNode;
@@ -423,8 +480,6 @@ interface Nodes {
   steamFilter: BiquadFilterNode;
   gate: GainNode;
   mute: GainNode;
-  /** The beat roll worklet, once loaded. */
-  roller?: AudioWorkletNode;
   output: GainNode;
 }
 
@@ -725,7 +780,6 @@ export class AutoDjSound {
       hold(param, now);
       param.setTargetAtTime(value, now, ENGAGE / 4);
     }
-    nodes.roller?.port.postMessage({ clear: true });
     clearTimeout(this.removeTimer);
     // After the echoes and reverb have rung out.
     this.removeTimer = setTimeout(() => {
@@ -742,6 +796,7 @@ export class AutoDjSound {
           ] as [AudioParam, number][])
         : []),
       [nodes.kill.gain, REST.kill],
+      [nodes.boost.gain, REST.boost],
       [nodes.highPass.frequency, REST.highPass],
       [nodes.lowPass.frequency, REST.lowPass],
       [nodes.echoSend.gain, REST.echo],
@@ -909,6 +964,7 @@ export class AutoDjSound {
       nodes.bass,
       nodes.treble,
       nodes.kill,
+      nodes.boost,
       nodes.highPass,
       nodes.lowPass,
     ]) {
@@ -940,17 +996,12 @@ export class AutoDjSound {
   /**
    * A move it may do into this phrase start: one that fits where the music
    * goes there, picked by weight (a move for big rises rarely on a smaller
-   * one, the last move done less often); a cued one first. The beat roll
-   * waits for its worklet.
+   * one, the last move done less often); a cued one first.
    */
   private pickMove(read: PhraseRead): Move | undefined {
     if (this.cued) return this.cued;
-    const ready = !!this.nodes?.roller;
-    const moves = this.moves.filter(
-      (move) =>
-        RECIPES[move].fits.includes(read.direction) &&
-        (ready ||
-          !RECIPES[move].layers.some((layer) => layer.effect === 'roll')),
+    const moves = this.moves.filter((move) =>
+      RECIPES[move].fits.includes(read.direction),
     );
     const weight = (move: Move) => {
       const recipe = RECIPES[move];
@@ -1035,7 +1086,9 @@ export class AutoDjSound {
     }
     if (!plan || at === undefined) return;
     const move = plan.move;
-    const rings = RECIPES[move].layers.map((layer) => layer.ring ?? 0);
+    const rings = RECIPES[move].layers.map((layer) =>
+      Math.max(layer.ring ?? 0, layer.back ?? 0),
+    );
     const tail = Math.max(plan.back, ...rings) * beat;
     if (!cued) {
       if (at < this.quietUntil) return;
@@ -1084,15 +1137,19 @@ export class AutoDjSound {
     const beat = 60 / tempo.bpm / rate;
     const now = nodes.context.currentTime;
     const drop = now + ((at - time) / rate) - heardDelay(nodes.context);
-    const segments: RollSegment[] = [];
     for (const layer of RECIPES[plan.move].layers) {
       const spanBeats = Math.min(layer.span ?? plan.build, plan.build);
       const start = Math.max(now + 0.01, drop - (spanBeats * beat));
       const end = drop - ((layer.stopBefore ?? 0) * beat);
       if (end <= start) continue;
       const log = LOG_EFFECTS.has(layer.effect);
-      const to = between(layer.light, layer.deep, plan.depth, log);
-      const back = plan.back * beat;
+      let to = between(layer.light, layer.deep, plan.depth, log);
+      if (layer.effect === 'boost') {
+        // What the auto EQ and the sound panel already lift the lows by.
+        const lifted = Math.max(0, nodes.bass.gain.value) + this.userLows;
+        to = clamp(layer.total ? to - lifted : to, 0, MAX_LIFT - lifted);
+      }
+      const back = (layer.back ?? plan.back) * beat;
       if (GLIDED.has(layer.effect)) {
         const effect = layer.effect as Glided;
         const rest = REST[effect];
@@ -1100,6 +1157,7 @@ export class AutoDjSound {
           highPass: nodes.highPass.frequency,
           lowPass: nodes.lowPass.frequency,
           kill: nodes.kill.gain,
+          boost: nodes.boost.gain,
           echo: nodes.echoSend.gain,
           reverb: nodes.reverbSend.gain,
           flanger: nodes.flangerWet.gain,
@@ -1170,30 +1228,50 @@ export class AutoDjSound {
           // slow, eighths or beats when fast), twice that for its first
           // half; the floor is how far each chop goes down. Each edge is
           // ~6 ms (no clicks).
+          // Soft: each step ducks on its beat (cosine, at least 15 ms) and
+          // swells back over the rest, the dips growing over its first 30%,
+          // the steps getting quicker (beats, halves, quarters).
           const gain = nodes.gate.gain;
           hold(gain, now);
           const seconds = end - start;
           const fine = chopBeats(beat) * beat;
+          const pump = pumpStep(beat, seconds);
           const points = Math.max(16, Math.round(seconds * 500));
           const values = new Float32Array(points);
           const edge = 0.006;
           for (let i = 0; i < points; i++) {
             const time = (i / (points - 1)) * seconds;
-            const step = time < seconds / 2 ? fine * 2 : fine;
-            const into = time % step;
-            const open = step * 0.6;
-            const level =
-              into < edge
-                ? into / edge
-                : into < open
-                  ? 1
-                  : into < open + edge
-                    ? 1 - ((into - open) / edge)
-                    : 0;
-            values[i] = to + ((1 - to) * level);
+            let step = time < seconds / 2 ? fine * 2 : fine;
+            let into = time % step;
+            let level: number;
+            let depth = 1;
+            if (layer.soft) {
+              const stage = pump(time);
+              step = stage.step;
+              into = (time - stage.from) % step;
+              const share = into / step;
+              const duck = Math.min(0.4, Math.max(0.12, 0.015 / step));
+              level =
+                share < duck
+                  ? 0.5 + (0.5 * Math.cos((Math.PI * share) / duck))
+                  : ease(Math.min(1, (share - duck) / (0.9 - duck)));
+              depth = Math.min(1, time / (seconds * 0.3));
+            } else {
+              const open = step * 0.6;
+              level =
+                into < edge
+                  ? into / edge
+                  : into < open
+                    ? 1
+                    : into < open + edge
+                      ? 1 - ((into - open) / edge)
+                      : 0;
+            }
+            values[i] = 1 - ((1 - to) * depth * (1 - level));
           }
           gain.setValueCurveAtTime(values, start, seconds);
-          gain.setValueAtTime(1, end + 0.002);
+          if (layer.soft) gain.linearRampToValueAtTime(1, end + 0.03);
+          else gain.setValueAtTime(1, end + 0.002);
           break;
         }
         case 'mute': {
@@ -1205,26 +1283,8 @@ export class AutoDjSound {
           gain.linearRampToValueAtTime(1, end + 0.004);
           break;
         }
-        case 'roll': {
-          // Halves: the first half of it in slices of `to` beats, the next
-          // quarter in half that… down to the shortest slice for the tempo.
-          const shortest = chopBeats(beat) * beat;
-          let from = start;
-          let length = Math.max(shortest, to * beat);
-          let left = end - start;
-          while (left > 0.001) {
-            const last = length <= shortest + 1e-6;
-            const piece = last ? left : Math.max(length, left / 2);
-            segments.push({ kind: 'roll', start: from, end: from + piece, length });
-            from += piece;
-            left -= piece;
-            length = Math.max(shortest, length / 2);
-          }
-          break;
-        }
       }
     }
-    if (segments.length) nodes.roller?.port.postMessage({ segments });
   }
 
   /** Back to neutral now (the song was paused, sought or changed). */
@@ -1238,7 +1298,6 @@ export class AutoDjSound {
       hold(param, now);
       param.setTargetAtTime(value, now, RELEASE / 3);
     }
-    nodes.roller?.port.postMessage({ clear: true });
   }
 
   private build(context: BaseAudioContext): Nodes {
@@ -1263,10 +1322,12 @@ export class AutoDjSound {
     const bass = filter('lowshelf', BASS_HZ);
     const treble = filter('highshelf', TREBLE_HZ);
     const kill = filter('lowshelf', KILL_HZ);
+    const boost = filter('lowshelf', BOOST_HZ);
     const highPass = filter('highpass', REST.highPass, FILTER_Q);
     const lowPass = filter('lowpass', REST.lowPass, FILTER_Q);
     const sum = gain(1);
-    input.connect(bass).connect(treble).connect(kill).connect(highPass);
+    input.connect(bass).connect(treble).connect(kill).connect(boost);
+    boost.connect(highPass);
     // The gate and the silence act on the music itself: the echo, reverb
     // (sent before them) ring on through.
     const gate = gain(1);
@@ -1354,6 +1415,7 @@ export class AutoDjSound {
       bass,
       treble,
       kill,
+      boost,
       highPass,
       lowPass,
       echoSend,
@@ -1370,19 +1432,6 @@ export class AutoDjSound {
       mute,
       output,
     };
-    // The roll goes in between the EQ and the moves' filters
-    // (so a filter sweep sweeps a roll too), once it's loaded.
-    loadRollWorklet(context)
-      .then(() => {
-        if (this.nodes !== nodes) return;
-        const roller = new AudioWorkletNode(context, ROLL_PROCESSOR, {
-          outputChannelCount: [2],
-        });
-        treble.disconnect(kill);
-        treble.connect(roller).connect(kill);
-        nodes.roller = roller;
-      })
-      .catch(() => {});
     return nodes;
   }
 }

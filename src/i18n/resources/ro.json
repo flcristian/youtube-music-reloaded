@@ -958,7 +958,6 @@
           "low-pass-sweep": "Sweep low-pass",
           "echo-throw": "Aruncare ecou",
           "reverb-wash": "Val de reverb",
-          "beat-roll": "Beat roll",
           "trance-gate": "Gate trance",
           "flanger": "Flanger",
           "noise-riser": "Riser de zgomot",
@@ -1013,9 +1012,9 @@
           "flanger": "Flanger",
           "riser": "Riser",
           "gate": "Gate",
-          "roll": "Roll",
           "mute": "Liniște",
-          "steam": "Abur"
+          "steam": "Abur",
+          "boost": "Boost bas"
         },
         "combos-title": "Combinații",
         "directions": {
