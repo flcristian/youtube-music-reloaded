@@ -1,4 +1,5 @@
 import { t } from '@/i18n';
+import { steadyInterval } from '@/plugins/utils/renderer/steady-interval';
 import { createPlugin } from '@/utils';
 
 import { AutoDjSound } from './auto-dj';
@@ -53,8 +54,8 @@ export default createPlugin<
     panel?: SoundPanel;
     onKeyDown?: (event: KeyboardEvent) => void;
     saveTimer?: ReturnType<typeof setTimeout>;
-    /** Streaming to the view's own window (it's open). */
-    streaming?: ReturnType<typeof setInterval>;
+    /** Streaming to the view's own window (it's open): how to stop it. */
+    streaming?: () => void;
     unlog?: () => void;
     stopStream: () => void;
     teardown: () => void;
@@ -118,7 +119,9 @@ export default createPlugin<
         this.unlog = source.onLog((event) =>
           ipc.send(AUTO_DJ_CHANNELS.log, [event]),
         );
-        this.streaming = setInterval(
+        // On a worker's clock: this window is often covered by that one,
+        // and a covered window's own timers run at a few per second.
+        this.streaming = steadyInterval(
           () => ipc.send(AUTO_DJ_CHANNELS.snapshot, source.snapshot()),
           STREAM_EVERY,
         );
@@ -155,7 +158,7 @@ export default createPlugin<
     },
 
     stopStream() {
-      clearInterval(this.streaming);
+      this.streaming?.();
       this.streaming = undefined;
       this.unlog?.();
       this.unlog = undefined;

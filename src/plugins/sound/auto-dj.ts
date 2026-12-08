@@ -45,8 +45,12 @@ const TREBLE_HZ = 8000;
 const KILL_HZ = 250;
 /** Gentle: little resonance, so sweeps stay smooth. */
 const FILTER_Q = 0.9;
-const LIMIT_THRESHOLD = -1;
+/** (A little lower: with a slower attack, peaks get a moment past it.) */
+const LIMIT_THRESHOLD = -2;
 const LIMIT_RATIO = 20;
+const LIMIT_KNEE = 3;
+const LIMIT_ATTACK = 0.008;
+const LIMIT_RELEASE = 0.25;
 
 /**
  * Measured bands (Hz), and where a typical club mix has them (dB per
@@ -198,8 +202,9 @@ const RECIPES: Record<Move, Recipe> = {
     { effect: 'echo', light: 0.45, deep: 0.85, ring: 8 },
     { builds: [1, 2, 2, 4], punchy: 0.1, smooth: 1, weight: 1, fits: ['same', 'down'] },
   ),
+  // The room is normalized (quiet): the music is sent in well over unity.
   'reverb-wash': single(
-    { effect: 'reverb', light: 0.3, deep: 0.75, ring: 4 },
+    { effect: 'reverb', light: 0.9, deep: 2.2, ring: 4 },
     { builds: [4, 8, 8, 16], punchy: 0.1, smooth: 2, weight: 1, fits: ['down'] },
   ),
   'trance-gate': single(
@@ -302,9 +307,18 @@ const REST: Record<Glided, number> = {
   flanger: 0,
 };
 const GLIDED = new Set<Effect>(Object.keys(REST) as Glided[]);
-/** The moves' bass boost: a shelf under this (Hz); never above this in all (dB). */
+/**
+ * The moves' bass boost: how much louder the bass gets than the rest
+ * (dB; never more than this in all). Only part of it lifts the bass (a
+ * shelf under BOOST_HZ), the rest takes everything above TILT_HZ down, so
+ * the bass stands out without its peaks growing much (big bass peaks are
+ * what make the limiter crunch).
+ */
 const BOOST_HZ = 110;
+const TILT_HZ = 250;
 const MAX_LIFT = 8;
+/** The share of the boost that lifts the bass (the rest lowers the rest). */
+const BOOST_LIFTS = 0.4;
 const LOG_EFFECTS = new Set<Effect>(['highPass', 'lowPass']);
 /** The noise riser's band: from, and up to (light, deep). */
 const RISER_FROM = 400;
@@ -466,6 +480,8 @@ interface Nodes {
   treble: BiquadFilterNode;
   kill: BiquadFilterNode;
   boost: BiquadFilterNode;
+  /** With the boost: everything above the bass, taken down. */
+  tilt: BiquadFilterNode;
   highPass: BiquadFilterNode;
   lowPass: BiquadFilterNode;
   echoSend: GainNode;
@@ -652,9 +668,13 @@ const planMove = (move: Move, tempo: Tempo, read: PhraseRead): MovePlan => {
     clamp((impact * (options.length - 1)) + jitter(0.7), 0, options.length - 1),
   );
   const depth = clamp(impact + jitter(0.2), 0, 1);
-  const raw =
-    between(shape.smooth, shape.punchy, clamp(impact + jitter(0.15), 0, 1), true) *
-    (1 + jitter(0.2));
+  // A move into a drop gives it back quickly (from the punchy half, never
+  // stretched): a slow return cuts into the drop.
+  const punch = clamp(impact + jitter(0.15), 0, 1);
+  const raw = shape.big
+    ? between(shape.smooth, shape.punchy, 0.5 + (punch / 2), true) *
+      (1 - Math.abs(jitter(0.2)))
+    : between(shape.smooth, shape.punchy, punch, true) * (1 + jitter(0.2));
   // Whole beats (quarter beats when it's that quick).
   const back = raw >= 1 ? Math.round(raw) : Math.max(0.1, Math.round(raw * 4) / 4);
   return { move, build: options[index], back, depth, impact, direction };
@@ -803,6 +823,7 @@ export class AutoDjSound {
         : []),
       [nodes.kill.gain, REST.kill],
       [nodes.boost.gain, REST.boost],
+      [nodes.tilt.gain, 0],
       [nodes.highPass.frequency, REST.highPass],
       [nodes.lowPass.frequency, REST.lowPass],
       [nodes.echoSend.gain, REST.echo],
@@ -982,6 +1003,7 @@ export class AutoDjSound {
       nodes.treble,
       nodes.kill,
       nodes.boost,
+      nodes.tilt,
       nodes.highPass,
       nodes.lowPass,
     ]) {
@@ -1002,7 +1024,8 @@ export class AutoDjSound {
     if (!nodes) return {};
     return {
       echo: nodes.echoSend.gain.value,
-      reverb: nodes.reverbSend.gain.value,
+      // Sent in at up to about 2.2: shown on the same scale.
+      reverb: Math.min(1, nodes.reverbSend.gain.value / 2.2),
       flanger: nodes.flangerWet.gain.value,
       // Its loudest is about 0.12: shown on the same scale as the others.
       riser: Math.min(1, nodes.riserGain.gain.value * 8),
@@ -1201,6 +1224,16 @@ export class AutoDjSound {
           effect === 'kill' && !layer.slow
             ? Math.min(end - start, beat)
             : end - start;
+        if (effect === 'boost') {
+          const lift = to * BOOST_LIFTS;
+          const lower = -to * (1 - BOOST_LIFTS);
+          hold(nodes.tilt.gain, now);
+          glide(param, rest, lift, start, fade, log);
+          glide(param, lift, rest, end + 0.002, back, log);
+          glide(nodes.tilt.gain, 0, lower, start, fade, log);
+          glide(nodes.tilt.gain, lower, 0, end + 0.002, back, log);
+          continue;
+        }
         glide(param, rest, to, start, fade, log);
         // Just after the first glide (glides can't overlap).
         glide(param, to, rest, end + 0.002, back, log);
@@ -1340,11 +1373,12 @@ export class AutoDjSound {
     const treble = filter('highshelf', TREBLE_HZ);
     const kill = filter('lowshelf', KILL_HZ);
     const boost = filter('lowshelf', BOOST_HZ);
+    const tilt = filter('highshelf', TILT_HZ);
     const highPass = filter('highpass', REST.highPass, FILTER_Q);
     const lowPass = filter('lowpass', REST.lowPass, FILTER_Q);
     const sum = gain(1);
     input.connect(bass).connect(treble).connect(kill).connect(boost);
-    boost.connect(highPass);
+    boost.connect(tilt).connect(highPass);
     // The gate and the silence act on the music itself: the echo, reverb
     // (sent before them) ring on through.
     const gate = gain(1);
@@ -1416,10 +1450,12 @@ export class AutoDjSound {
     // A limiter last: the boosts and sends never clip.
     const limiter = context.createDynamicsCompressor();
     limiter.threshold.value = LIMIT_THRESHOLD;
-    limiter.knee.value = 0;
     limiter.ratio.value = LIMIT_RATIO;
-    limiter.attack.value = 0.003;
-    limiter.release.value = 0.1;
+    // Not too quick: catching bass peaks within a fraction of their wave
+    // bends the wave itself (it crunches). A soft knee eases it in.
+    limiter.knee.value = LIMIT_KNEE;
+    limiter.attack.value = LIMIT_ATTACK;
+    limiter.release.value = LIMIT_RELEASE;
     // The compressor adds "makeup" gain; take it back out.
     const output = gain(
       10 ** ((0.6 * (LIMIT_THRESHOLD - (LIMIT_THRESHOLD / LIMIT_RATIO))) / 20),
@@ -1433,6 +1469,7 @@ export class AutoDjSound {
       treble,
       kill,
       boost,
+      tilt,
       highPass,
       lowPass,
       echoSend,

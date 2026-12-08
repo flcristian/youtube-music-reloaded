@@ -5,7 +5,7 @@ import {
 } from '@/plugins/utils/renderer/dj-registry';
 import {
   innertube,
-  type PlaylistSummary,
+  libraryPlaylists,
   type Track,
   parseArtistPage,
   parseArtists,
@@ -61,18 +61,6 @@ const allPlaylistTracks = async (playlistId: string) => {
   return tracks;
 };
 
-/** All of the user's library playlists. */
-const allPlaylists = async () => {
-  const playlists: PlaylistSummary[] = [];
-  let json = await innertube('browse', { browseId: 'FEmusic_liked_playlists' });
-  for (let page = 0; page < 20; page++) {
-    playlists.push(...parsePlaylists(json));
-    const next = parseContinuation(json);
-    if (!next) break;
-    json = await innertube('browse', { continuation: next });
-  }
-  return playlists;
-};
 
 /** "liked", a playlist name (best match) or a playlist id. */
 const resolvePlaylist = async (source: string) => {
@@ -80,7 +68,7 @@ const resolvePlaylist = async (source: string) => {
   if (['liked', 'liked songs', 'lm'].includes(wanted)) {
     return { playlistId: 'LM', title: 'Liked songs' };
   }
-  const playlists = await allPlaylists();
+  const playlists = await libraryPlaylists();
   const found =
     playlists.find((it) => normalize(it.title) === wanted) ??
     playlists.find((it) => normalize(it.title).includes(wanted)) ??

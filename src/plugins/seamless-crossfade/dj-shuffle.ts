@@ -1,3 +1,4 @@
+import { queueDrag } from '@/plugins/utils/renderer/queue-drag';
 /**
  * DJ shuffle: while a shuffled run plays, its songs are analysed in the
  * background, and as each song starts, the analysed song that mixes best
@@ -132,6 +133,13 @@ export class DjShuffle {
   /** Songs whose next song is already chosen (Auto DJ going back). */
   private readonly held = new Set<string>();
   private run = 0;
+  /** Songs never to pick (Auto DJ: those that played already). */
+  skip: (videoId: string) => boolean = () => false;
+  /**
+   * Whether it moves the best match up the queue. Off (Auto DJ): the queue
+   * keeps its order, it only picks the transition into the next song.
+   */
+  reorder = true;
 
   constructor(
     private readonly api: MusicPlayer,
@@ -207,7 +215,8 @@ export class DjShuffle {
   /** Give the playing song the best-mixing next song (until settled). */
   private check() {
     const playing = this.api.getVideoData()?.video_id;
-    if (!playing) return;
+    // (Not while a queue row is held: moves would make it land wrong.)
+    if (!playing || queueDrag()) return;
     if (!versionsOf(playing).some((id) => this.songs.has(id))) {
       // Something else plays now: the run is over.
       const left = upcomingSongs(this.api.getVideoData()?.video_id).some((ids) =>
@@ -223,9 +232,12 @@ export class DjShuffle {
     const current = tempoOf(playing);
     if (!current) return;
     let best: { id: string; score: number } | undefined;
-    for (const ids of upcomingSongs(this.api.getVideoData()?.video_id)) {
+    const upcoming = upcomingSongs(this.api.getVideoData()?.video_id);
+    for (const ids of this.reorder ? upcoming : upcoming.slice(0, 1)) {
       const id = ids.find((version) => this.songs.has(version));
-      if (!id) continue;
+      if (!id || (this.reorder && ids.some((version) => this.skip(version)))) {
+        continue;
+      }
       const tempo = tempoOf(id);
       if (!tempo) continue;
       const score = mismatch(current, tempo);

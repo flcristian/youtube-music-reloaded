@@ -16,12 +16,13 @@ import {
   type AutoDjStatus,
   clockTime,
   logAutoDj,
+  MATCH_TEMPO,
 } from '@/plugins/utils/renderer/dj-registry';
-import { loadTempo } from '@/plugins/waveform-seekbar/peaks';
+import { queueDrag } from '@/plugins/utils/renderer/queue-drag';
 import { keysFit, tempoCache } from '@/plugins/waveform-seekbar/tempo';
 
 import { bestPartStart, loadReplayGraph } from './best-part';
-import { playlistTracks } from './best-parts-playlist';
+import { playlistTracks, replaceUpNext } from './best-parts-playlist';
 import {
   type DjShuffle,
   tempoGap,
@@ -32,9 +33,10 @@ import { snapPart } from './part-snap';
 import {
   clearUpNext,
   countAutoplay,
+  dropLaterCopies,
   moveToNext,
   queuedSongs,
-  queuePlaylistId,
+  thumbnailOf,
   titleOf,
   upcomingSongs,
   versionsOf,
@@ -42,7 +44,6 @@ import {
 
 import type { Interval } from './play-from';
 import type { TransitionOverride } from './settings';
-import type { Track } from '@/plugins/utils/renderer/innertube';
 import type { MusicPlayer } from '@/types/music-player';
 
 /** How often the queue and the playing song are looked at, in ms. */
@@ -69,14 +70,11 @@ const BACK_GAP = 8;
 /** …and plays at least this long (s). */
 const BACK_MIN = 20;
 /** Tempos this close (ratio, half / double time too) go back and forth. */
-const BACK_TEMPO = 0.08;
+const BACK_TEMPO = MATCH_TEMPO;
 /** Going back and forth by hand needs this long (s) left of the first stretch. */
 const MANUAL_LEFT = 10;
-/**
- * Nothing queued matches: the playlist playing's songs are suggested,
- * this many of them (from the playing one on) analysed for that.
- */
-const FALLBACK_SONGS = 30;
+/** The matching songs shown are worked out at most this often (ms). */
+const MATCHES_EVERY = 500;
 /** Songs played between two back-and-forths, at least. */
 const BACK_EVERY = 2;
 
@@ -139,10 +137,9 @@ export class AutoDj {
   /** The last next-song pick logged (so a repeat isn't). */
   private lastPick?: string;
   private options: AutoDjOptions = { backAndForth: true, queueOnly: false };
-  /** The playlist playing's songs (suggested when nothing queued matches). */
-  private fallback?: { playlistId: string; tracks: Track[] };
-  private fallbackLoading?: string;
-  private fallbackAnalysing = false;
+  /** Songs that played while it's on (not picked or suggested again). */
+  private readonly played = new Set<string>();
+  private matchesCache?: { at: number; value: AutoDjMatch[] };
   private back?: BackAndForth;
   /** The song going back was last decided for (decided once per song). */
   private backDecided?: string;
@@ -160,7 +157,9 @@ export class AutoDj {
     private readonly shuffle: DjShuffle,
     /** How long each song plays (s). */
     private readonly partLength: () => number,
-  ) {}
+  ) {
+    shuffle.skip = (videoId) => this.played.has(videoId);
+  }
 
   get running() {
     return this.timer !== undefined;
@@ -175,6 +174,8 @@ export class AutoDj {
   start() {
     if (this.timer !== undefined) return;
     this.timer = setInterval(() => this.check(), CHECK_EVERY);
+    // Your queue keeps its order: it mixes into whatever comes next.
+    this.shuffle.reorder = false;
     countAutoplay(!this.options.queueOnly);
     logAutoDj(t(key('on')));
     this.check();
@@ -260,6 +261,7 @@ export class AutoDj {
     clearInterval(this.timer);
     this.timer = undefined;
     this.shuffle.stop();
+    this.shuffle.reorder = true;
     for (const videoId of this.planned.keys()) this.parts.unschedule(videoId);
     this.planned.clear();
     this.pending.clear();
@@ -271,6 +273,8 @@ export class AutoDj {
     this.sinceBack = Infinity;
     this.lastSong = undefined;
     this.chosenAfter = undefined;
+    this.played.clear();
+    this.matchesCache = undefined;
     countAutoplay(true);
     logAutoDj(t(key('off')));
     // The playing song plays out.
@@ -282,7 +286,8 @@ export class AutoDj {
 
   private check() {
     const playing = this.api.getVideoData()?.video_id;
-    if (!playing) return;
+    // (Not while a queue row is held: changes would make it land wrong.)
+    if (!playing || queueDrag()) return;
     // Its part was used; if it's queued again, it's planned again.
     for (const id of versionsOf(playing)) {
       const plan = this.planned.get(id);
@@ -294,12 +299,20 @@ export class AutoDj {
       this.shuffle.release(this.chosenAfter);
       this.chosenAfter = undefined;
     }
+    for (const id of versionsOf(playing)) this.played.add(id);
+    // The next song (however it got there) isn't queued again later on.
+    dropLaterCopies(playing);
     const upcoming = upcomingSongs(playing).map((ids) => ids[0]);
-    // DJ shuffle over everything queued (new songs too, e.g. autoplay's).
-    // (Not all of autoplay's dozens: each is a download to analyse.)
+    // DJ shuffle (not reordering) analyses what's queued (new songs too,
+    // e.g. autoplay's) and picks the transition into the next one. (Not all
+    // of autoplay's dozens: each is a download to analyse.)
     this.shuffle.include([playing, ...upcoming.slice(0, LOOKAHEAD)]);
     this.endPlaying(playing);
-    this.followBack(playing, upcoming.slice(0, LOOKAHEAD));
+    this.followBack(
+      playing,
+      upcoming.slice(0, LOOKAHEAD),
+      this.candidates(playing, upcoming),
+    );
     for (const videoId of upcoming.slice(0, LOOKAHEAD)) this.plan(videoId);
     // The next song's part onto phrases, once its tempo is known.
     const next = upcoming[0];
@@ -317,7 +330,11 @@ export class AutoDj {
    * gone back to once the next one plays, and let go when it's done (or
    * something else plays).
    */
-  private followBack(playing: string, upcoming: string[]) {
+  private followBack(
+    playing: string,
+    upcoming: string[],
+    candidates: string[],
+  ) {
     const next = upcoming[0];
     const same = (a: string, b: string) => versionsOf(a).includes(b);
     if (playing !== this.lastSong) {
@@ -340,7 +357,7 @@ export class AutoDj {
         this.parts.enqueueNext(back.a, back.part, transitionBetween(from, to));
         logAutoDj(
           t(key('back-queued'), {
-            title: titleOf(back.a) ?? back.a,
+            title: this.nameOf(back.a),
             time: clockTime(back.part.start),
           }),
         );
@@ -389,7 +406,7 @@ export class AutoDj {
     }
     // The song to go back from: the next one if its tempo matches, else the
     // closest match coming up (keys that fit preferred), brought up next.
-    const matches = this.matchesFor(playing, upcoming).filter(
+    const matches = this.matchesFor(playing, candidates).filter(
       (match) => !this.paired.has(match.videoId),
     );
     const pick = matches.find((match) => match.videoId === next) ?? matches[0];
@@ -454,7 +471,7 @@ export class AutoDj {
         if (b !== next) {
           logAutoDj(
             t(key('back-bring'), {
-              title: titleOf(b) ?? b,
+              title: this.nameOf(b),
               bpm: String(Math.round(bTempo.bpm)),
             }),
           );
@@ -467,7 +484,7 @@ export class AutoDj {
         logAutoDj(
           t(key('back-planned'), {
             title,
-            next: titleOf(b) ?? b,
+            next: this.nameOf(b),
             cut: clockTime(cut),
             time: clockTime(part.start),
           }),
@@ -509,85 +526,63 @@ export class AutoDj {
       .sort((x, y) => x.score - y.score);
   }
 
-  /**
-   * Queued songs that match the playing one, for the Auto DJ view; if none
-   * do, the playlist playing's.
-   */
+  private nameOf(videoId: string) {
+    return titleOf(videoId) ?? videoId;
+  }
+
+  /** The queued songs it may pick or suggest (none that played already). */
+  private candidates(playing: string, upcoming: string[]) {
+    const mine = versionsOf(playing);
+    return upcoming
+      .slice(0, LOOKAHEAD)
+      .filter((id) => !this.played.has(id) && !mine.includes(id));
+  }
+
+  /** Queued songs (not autoplay's) that match the playing one, for the view. */
   matches(): AutoDjMatch[] {
+    const cached = this.matchesCache;
+    if (cached && Date.now() - cached.at < MATCHES_EVERY) return cached.value;
     const playing = this.api.getVideoData()?.video_id;
     if (!playing) return [];
-    const queued = queuedSongs(playing).map((ids) => ids[0]);
-    let found = this.matchesFor(playing, queued);
-    const fromPlaylist = !found.length;
-    if (fromPlaylist) {
-      found = this.matchesFor(playing, this.fallbackSongs(playing, queued));
-    }
-    const next = upcomingSongs(playing)[0]?.[0];
-    const titles = new Map(
-      this.fallback?.tracks.map((track) => [track.videoId, track.title]),
+    const found = this.matchesFor(
+      playing,
+      this.candidates(
+        playing,
+        queuedSongs(playing).map((ids) => ids[0]),
+      ),
     );
-    return found.map((match) => ({
+    const next = upcomingSongs(playing)[0]?.[0];
+    const value = found.map((match) => ({
       videoId: match.videoId,
-      title: titleOf(match.videoId) ?? titles.get(match.videoId),
+      title: this.nameOf(match.videoId),
       bpm: match.tempo.bpm,
       camelot: match.tempo.key?.camelot,
       key: match.tempo.key?.name,
       gap: match.gap,
       keyFits: match.fits,
       next: match.videoId === next,
+      thumbnail: thumbnailOf(match.videoId),
       canBack: this.running && !this.back,
-      fromPlaylist,
     }));
+    this.matchesCache = { at: Date.now(), value };
+    return value;
   }
 
   /**
-   * The playlist playing's songs to suggest (from the playing one on, not
-   * queued ones): loaded, then analysed one at a time, as they're asked for.
+   * Put a playlist's songs in the queue after the playing song (in place
+   * of what was queued), leaving out the ones that played already.
    */
-  private fallbackSongs(playing: string, queued: string[]) {
-    const playlistId = queuePlaylistId();
-    if (!playlistId) return [];
-    if (
-      this.fallback?.playlistId !== playlistId &&
-      this.fallbackLoading !== playlistId
-    ) {
-      this.fallbackLoading = playlistId;
-      playlistTracks(playlistId)
-        .then((tracks) => {
-          if (this.fallbackLoading !== playlistId) return;
-          this.fallback = { playlistId, tracks };
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (this.fallbackLoading === playlistId) {
-            this.fallbackLoading = undefined;
-          }
-        });
-    }
-    if (this.fallback?.playlistId !== playlistId) return [];
-    const ids = this.fallback.tracks.map((track) => track.videoId);
-    const mine = versionsOf(playing);
-    const at = Math.max(0, ids.findIndex((id) => mine.includes(id)));
-    const songs = [...ids.slice(at + 1), ...ids.slice(0, at)]
-      .filter((id) => !queued.includes(id) && !mine.includes(id))
-      .slice(0, FALLBACK_SONGS);
-    this.analyseFallback(songs);
-    return songs;
-  }
-
-  /** Analyse the next of these not analysed yet (one at a time). */
-  private analyseFallback(songs: string[]) {
-    if (this.fallbackAnalysing) return;
-    const song = songs.find((id) => !tempoCache.has(id));
-    if (!song) return;
-    this.fallbackAnalysing = true;
-    loadTempo(song)
-      .catch(() => undefined)
-      .finally(() => {
-        // Couldn't analyse it: don't try again.
-        if (!tempoCache.has(song)) tempoCache.set(song, null);
-        this.fallbackAnalysing = false;
-      });
+  async loadPlaylist(playlistId: string) {
+    const playing = this.api.getVideoData()?.video_id;
+    const skip = new Set([...this.played, ...(playing ? versionsOf(playing) : [])]);
+    const tracks = await playlistTracks(playlistId);
+    const ids = tracks
+      .map((track) => track.videoId)
+      .filter((id) => !skip.has(id));
+    if (!ids.length || !(await replaceUpNext(ids))) return;
+    this.cancelBack(true);
+    this.matchesCache = undefined;
+    logAutoDj(t(key('loaded'), { count: String(ids.length) }));
   }
 
   /** Take every song after the playing one out of the queue. */
@@ -606,6 +601,11 @@ export class AutoDj {
   playNext(videoId: string) {
     const playing = this.api.getVideoData()?.video_id;
     if (!playing || !this.running) return;
+    this.chooseNext(playing, videoId, 'chosen');
+  }
+
+  /** `videoId` comes next (its best part), mixed into as its tempo suits. */
+  private chooseNext(playing: string, videoId: string, logAs: string) {
     const a = tempoOf(playing);
     const b = tempoOf(videoId);
     if (!a || !b) return;
@@ -615,18 +615,18 @@ export class AutoDj {
     this.chosenAfter = playing;
     // DJ shuffle doesn't pick another next song.
     this.shuffle.hold(playing);
-    const title = titleOf(videoId) ?? videoId;
+    const title = this.nameOf(videoId);
     const bring = (part: Interval) => {
       if (this.api.getVideoData()?.video_id !== playing) return;
       this.bringNext(playing, videoId, part, transitionBetween(a, b));
-      logAutoDj(t(key('chosen'), { title }));
+      logAutoDj(t(key(logAs), { title }));
     };
     const planned = this.planned.get(videoId)?.part;
     if (planned) {
       bring(planned);
       return;
     }
-    // Not queued (the playlist's): its best part, worked out now.
+    // Not planned (the playlist's): its best part, worked out now.
     const length = this.partLength();
     loadReplayGraph(videoId)
       .then((graph) => {
@@ -674,7 +674,7 @@ export class AutoDj {
     this.shuffle.release(back.a);
     this.shuffle.release(back.b);
     if (log) {
-      logAutoDj(t(key('back-off'), { title: titleOf(back.a) ?? back.a }));
+      logAutoDj(t(key('back-off'), { title: this.nameOf(back.a) }));
     }
   }
 

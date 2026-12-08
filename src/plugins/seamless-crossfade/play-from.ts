@@ -3,6 +3,7 @@
  * start playing it from there, crossfading from the current song.
  */
 import { t } from '@/i18n';
+import { queueDrag } from '@/plugins/utils/renderer/queue-drag';
 import { drawWaveform } from '@/plugins/waveform-seekbar/draw';
 import { loudnessCache } from '@/plugins/waveform-seekbar/loudness';
 import { loadPeaks, loadTempo } from '@/plugins/waveform-seekbar/peaks';
@@ -152,6 +153,9 @@ const MIN_AFTER_DROP = 30;
 const SETTLE_TIME = 1000;
 
 const ICON = 'M8 5v14l11-7z M3 3h2v18H3z';
+
+/** The click this soon (ms) after dropping a queue row is part of the drop. */
+const DROP_CLICK = 400;
 
 /** Events of a click that must not reach YouTube Music when intercepted. */
 const INTERCEPTED_EVENTS = [
@@ -361,6 +365,8 @@ const playTarget = (event: Event) => {
 
 export class PlayFrom {
   private observer?: MutationObserver;
+  /** When a queue row was dropped (the click after it isn't a play). */
+  private queueDropAt = -Infinity;
   private menuItem?: HTMLElement;
   private menuVideoId?: string;
   /** The menu's own "Play next" / "Add to queue" actions (their data). */
@@ -702,6 +708,22 @@ export class PlayFrom {
     }
     // The playing song's own button pauses/resumes: leave it alone.
     if (target.videoId === this.api.getVideoData()?.video_id) return;
+    // A press on a queue row may start dragging it (YouTube Music starts
+    // that on the press, and drops it on the release): only the click is
+    // the play, and not after a drag.
+    if (target.anchor.tagName === 'YTMUSIC-PLAYER-QUEUE-ITEM') {
+      if (event.type !== 'click') {
+        if (event.type.endsWith('up') && queueDrag() === 'dragging') {
+          this.queueDropAt = performance.now();
+        }
+        return;
+      }
+      if (performance.now() - this.queueDropAt < DROP_CLICK) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+    }
     event.preventDefault();
     event.stopImmediatePropagation();
     if (event.type !== 'click') return;

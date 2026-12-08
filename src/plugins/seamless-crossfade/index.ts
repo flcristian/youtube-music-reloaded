@@ -216,6 +216,7 @@ export default createPlugin<
         autoDjPlayNext: (videoId) => this.autoDj?.playNext(videoId),
         autoDjBackWith: (videoId) => this.autoDj?.backAndForthWith(videoId),
         clearQueue: () => this.autoDj?.clearQueue(),
+        loadPlaylist: (playlistId) => this.autoDj?.loadPlaylist(playlistId),
         tempoOf,
       });
 

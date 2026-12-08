@@ -90,6 +90,8 @@ export interface SoundSettings {
   autoDjBackAndForth: boolean;
   /** Only the queued songs (not autoplay's suggestions). */
   autoDjQueueOnly: boolean;
+  /** Play from this playlist (none: the queue). */
+  autoDjPlaylist?: { id: string; title: string };
 }
 
 /** Saved settings' shape (older ones had one sound, at the top level). */
@@ -158,6 +160,16 @@ const loadSound = (saved: unknown): Sound => {
  * Settings from the saved config. An older single sound becomes side A
  * (side B starts flat).
  */
+const playlistOf = (value: unknown) => {
+  const playlist = value as { id?: unknown; title?: unknown } | undefined;
+  return typeof playlist?.id === 'string' && playlist.id
+    ? {
+        id: playlist.id,
+        title: typeof playlist.title === 'string' ? playlist.title : playlist.id,
+      }
+    : undefined;
+};
+
 export const loadSettings = (saved: unknown): SoundSettings => {
   const settings = (saved ?? {}) as Record<string, unknown>;
   // The moves there were when saved: newer ones start on.
@@ -187,6 +199,7 @@ export const loadSettings = (saved: unknown): SoundSettings => {
     autoDjEq: settings.autoDjEq !== false,
     autoDjBackAndForth: settings.autoDjBackAndForth !== false,
     autoDjQueueOnly: settings.autoDjQueueOnly === true,
+    autoDjPlaylist: playlistOf(settings.autoDjPlaylist),
   };
 };
 

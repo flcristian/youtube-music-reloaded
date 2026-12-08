@@ -919,7 +919,9 @@
         "loudness": "Volum: {{db}} dB",
         "lyrics-timed": "Părți cântate: din versurile sincronizate",
         "lyrics-guessed": "Părți cântate: deduse din audio",
-        "lyrics-none": "Părți cântate: necunoscute"
+        "lyrics-none": "Părți cântate: necunoscute",
+        "fit-great": "Se mixează bine după melodia care rulează: tempo și tonalitate potrivite",
+        "fit-tempo": "Tempoul se potrivește cu melodia care rulează (tonalitățile nu)"
       }
     },
     "sound": {
@@ -987,7 +989,8 @@
           },
           "back-bring": "{{title}} adusă următoarea ({{bpm}} BPM, pentru dus-întors)",
           "chosen": "Ai ales {{title}} următoarea",
-          "cleared": "Coada golită ({{count}} melodii)"
+          "cleared": "Coada golită ({{count}} melodii)",
+          "loaded": "Am pus în coadă {{count}} melodii din playlist"
         },
         "expand": "Mărește",
         "minimize": "Micșorează",
@@ -1038,9 +1041,9 @@
         "back-and-forth": "Revino la piesa de dinainte",
         "back-and-forth-hint": "Când piesa următoare se mixează pe beat cu cea care cântă, din când în când cântă după ea o parte mai târzie din cea de acum (A → B → A)",
         "pop-out": "Deschide în fereastră separată",
-        "matches-title": "Melodii potrivite",
-        "matches-hint": "În coada ta, în jur de {{bpm}} BPM. Următoarea: mixează în ea după melodia asta. ↩: melodia asta, apoi ea, apoi înapoi la asta.",
-        "matches-none": "Încă nimic din coadă sau din playlist în jur de {{bpm}} BPM",
+        "matches-title": "Recomandări",
+        "matches-hint": "Din coada ta, în jur de {{bpm}} BPM (neredate încă). Următoarea: mixează în ea după melodia asta. ↩: melodia asta, apoi ea, apoi înapoi la asta.",
+        "matches-none": "Nimic din coadă în jur de {{bpm}} BPM",
         "matches-off": "Pornește Auto DJ ca să mixezi în ele",
         "play-next": "Următoarea",
         "is-next": "Următoarea ✓",
@@ -1052,7 +1055,10 @@
         "clear-queue-hint": "Scoate din coadă toate melodiile de după asta",
         "queue-only": "Doar coada mea (fără melodii de la redare automată)",
         "queue-only-hint": "Auto DJ mixează doar melodiile puse de tine în coadă: sugestiile redării automate nu sunt alese, adăugate sau mixate",
-        "matches-playlist": "Nimic din coadă nu se potrivește: din playlistul care rulează, în jur de {{bpm}} BPM. Următoarea: mixează în ea după melodia asta. ↩: melodia asta, apoi ea, apoi înapoi la asta."
+        "play-from": "Redă din",
+        "play-from-hint": "Pune melodiile playlistului în coada ta după melodia asta (în locul celor din coadă, fără cele redate deja). Auto DJ alege apoi din coada ta.",
+        "your-queue": "Coada ta",
+        "liked": "Melodii apreciate"
       },
       "panel": {
         "on": "Pornit",

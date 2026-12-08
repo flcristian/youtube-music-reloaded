@@ -214,3 +214,16 @@ export const parseArtistPage = (json: unknown) => {
     allSongs: allSongs?.browseId ? allSongs : undefined,
   };
 };
+
+/** All of the user's library playlists. */
+export const libraryPlaylists = async () => {
+  const playlists: PlaylistSummary[] = [];
+  let json = await innertube('browse', { browseId: 'FEmusic_liked_playlists' });
+  for (let page = 0; page < 20; page++) {
+    playlists.push(...parsePlaylists(json));
+    const next = parseContinuation(json);
+    if (!next) break;
+    json = await innertube('browse', { continuation: next });
+  }
+  return playlists;
+};

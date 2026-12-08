@@ -449,6 +449,17 @@ export class AutoDjPanel {
     f.backInput = backInput;
     backToggle.title = t(key('back-and-forth-hint'));
     backToggle.append(backInput, el('span', '', t(key('back-and-forth'))));
+    const from = el('label', 'play-from');
+    const fromSelect = document.createElement('select');
+    fromSelect.addEventListener('change', () => {
+      const id = fromSelect.value;
+      const title = fromSelect.selectedOptions[0]?.textContent ?? id;
+      this.change({ autoDjPlaylist: id ? { id, title } : undefined });
+      if (id) this.source.act({ type: 'load-playlist', playlistId: id });
+    });
+    f.fromSelect = fromSelect;
+    from.title = t(key('play-from-hint'));
+    from.append(el('span', '', t(key('play-from'))), fromSelect);
     const queueToggle = el('label', 'eq-toggle');
     const queueInput = document.createElement('input');
     queueInput.type = 'checkbox';
@@ -464,6 +475,7 @@ export class AutoDjPanel {
       f.nextMeta,
       f.transition,
       f.nextStart,
+      from,
       backToggle,
       queueToggle,
     );
@@ -637,6 +649,7 @@ export class AutoDjPanel {
     (f.eqInput as HTMLInputElement).checked = settings.autoDjEq;
     (f.backInput as HTMLInputElement).checked = settings.autoDjBackAndForth;
     (f.queueInput as HTMLInputElement).checked = settings.autoDjQueueOnly;
+    this.showPlayFrom(settings.autoDjPlaylist);
     (f.clearQueue as HTMLButtonElement).disabled = !status.playing;
     (f.mixNow as HTMLButtonElement).disabled = !status.playing || !status.next;
   }
@@ -831,6 +844,36 @@ export class AutoDjPanel {
     });
   }
 
+  /** The "play from" dropdown: the queue, or one of the user's playlists. */
+  private showPlayFrom(chosen: { id: string; title: string } | undefined) {
+    const select = this.fields.fromSelect as HTMLSelectElement | undefined;
+    if (!select) return;
+    const playlists = [...this.source.playlists()];
+    // The chosen one, even before the list is loaded (or if it's not in it).
+    if (chosen && !playlists.some((playlist) => playlist.id === chosen.id)) {
+      playlists.unshift(chosen);
+    }
+    const options = [
+      { id: '', title: t(key('your-queue')) },
+      ...playlists,
+    ];
+    const shown = options.map((option) => option.id).join('/');
+    if (select.dataset.shown !== shown) {
+      select.dataset.shown = shown;
+      select.replaceChildren(
+        ...options.map((option) => {
+          const node = document.createElement('option');
+          node.value = option.id;
+          node.textContent = option.title;
+          return node;
+        }),
+      );
+    }
+    if (this.host?.shadowRoot?.activeElement !== select) {
+      select.value = chosen?.id ?? '';
+    }
+  }
+
   /** The sidebar: upcoming songs that match, with their buttons. */
   private showMatches(status: AutoDjStatus, on: boolean) {
     const f = this.fields;
@@ -844,7 +887,7 @@ export class AutoDjPanel {
         : bpm === undefined
           ? t(key('analysing'))
           : matches.length
-            ? t(key(matches[0].fromPlaylist ? 'matches-playlist' : 'matches-hint'), {
+            ? t(key('matches-hint'), {
                 bpm: String(Math.round(bpm)),
               })
             : t(key('matches-none'), { bpm: String(Math.round(bpm)) });
@@ -861,7 +904,8 @@ export class AutoDjPanel {
     const row = el('li', 'match');
     const text = el('div', 'match-text');
     const tempo = `${Math.round(match.bpm ?? 0)} BPM (${
-      match.gap < 0.005 ? '=' : `±${(match.gap * 100).toFixed(0)}%`
+      // (The gap is a log2 ratio: as a percentage.)
+      match.gap < 0.005 ? '=' : `±${(((2 ** match.gap) - 1) * 100).toFixed(0)}%`
     })`;
     const meta = el('div', 'meta', tempo);
     if (match.camelot) {
@@ -871,6 +915,14 @@ export class AutoDjPanel {
       meta.append(keyText);
     }
     text.append(el('div', 'match-title', match.title ?? match.videoId), meta);
+    if (match.thumbnail) {
+      const cover = document.createElement('img');
+      cover.className = 'cover';
+      cover.src = match.thumbnail;
+      cover.alt = '';
+      cover.loading = 'lazy';
+      row.append(cover);
+    }
     const buttons = el('div', 'match-buttons');
     const next = el('button', 'action', t(key(match.next ? 'is-next' : 'play-next')));
     next.type = 'button';
@@ -1062,6 +1114,7 @@ const styles = `
   .matches { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; }
   .match { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.05); }
   .match-text { flex: 1; min-width: 0; }
+  .cover { flex: none; width: 40px; height: 40px; border-radius: 4px; object-fit: cover; background: var(--surface); }
   .match-title { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .match-buttons { flex: none; display: flex; gap: 4px; }
   .action.back { padding: 4px 8px; }
@@ -1144,6 +1197,17 @@ const styles = `
   .move-toggle, .eq-toggle { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; min-width: 0; }
   .move-toggle span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .back-toggle { margin-top: 8px; }
+  .play-from { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; }
+  .play-from select {
+    flex: 1;
+    min-width: 0;
+    padding: 4px 6px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: #2a2a2a;
+    color: var(--text);
+    font: inherit;
+  }
   .move-toggle input, .eq-toggle input { accent-color: var(--live); margin: 0; }
   .cue {
     flex: none;

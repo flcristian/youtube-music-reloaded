@@ -934,7 +934,9 @@
         "loudness": "Loudness: {{db}} dB",
         "lyrics-timed": "Sung parts: from timed lyrics",
         "lyrics-guessed": "Sung parts: guessed from the audio",
-        "lyrics-none": "Sung parts: unknown"
+        "lyrics-none": "Sung parts: unknown",
+        "fit-great": "Mixes well after the playing song: tempo and key fit",
+        "fit-tempo": "Tempo fits the playing song (the keys clash)"
       }
     },
     "sound": {
@@ -1002,7 +1004,8 @@
           },
           "back-bring": "Brought {{title}} up next ({{bpm}} BPM, to go back and forth)",
           "chosen": "You picked {{title}} next",
-          "cleared": "Cleared the queue ({{count}} songs)"
+          "cleared": "Cleared the queue ({{count}} songs)",
+          "loaded": "Queued {{count}} songs from the playlist"
         },
         "expand": "Expand",
         "minimize": "Minimize",
@@ -1053,9 +1056,9 @@
         "back-and-forth": "Go back to the song before",
         "back-and-forth-hint": "When the next song mixes beat-matched with the playing one, now and then play a later part of the playing one after it (A → B → A)",
         "pop-out": "Pop out into its own window",
-        "matches-title": "Matching songs",
-        "matches-hint": "In your queue, near {{bpm}} BPM. Next: mix into it after this song. ↩: this song, then it, then back to this one.",
-        "matches-none": "Nothing in your queue or the playlist near {{bpm}} BPM yet",
+        "matches-title": "Recommendations",
+        "matches-hint": "From your queue, near {{bpm}} BPM (not played yet). Next: mix into it after this song. ↩: this song, then it, then back to this one.",
+        "matches-none": "Nothing in your queue near {{bpm}} BPM",
         "matches-off": "Turn Auto DJ on to mix into these",
         "play-next": "Next",
         "is-next": "Next ✓",
@@ -1067,7 +1070,10 @@
         "clear-queue-hint": "Take every song after this one out of the queue",
         "queue-only": "Only my queue (no autoplay songs)",
         "queue-only-hint": "Auto DJ mixes only the songs you queued: autoplay's suggestions aren't picked, added or mixed into",
-        "matches-playlist": "Nothing in your queue matches: from the playlist playing, near {{bpm}} BPM. Next: mix into it after this song. ↩: this song, then it, then back to this one."
+        "play-from": "Play from",
+        "play-from-hint": "Puts the playlist's songs in your queue after this song (in place of what was queued, leaving out the ones that played). Auto DJ then picks from your queue.",
+        "your-queue": "Your queue",
+        "liked": "Liked songs"
       },
       "panel": {
         "on": "On",

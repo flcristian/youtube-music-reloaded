@@ -8,10 +8,13 @@
  * A queue entry can hold two versions of a song (the song and its music
  * video): either may be the one that plays, so they count as one.
  */
+import { queueDrag } from '@/plugins/utils/renderer/queue-drag';
+
 interface Renderer {
   videoId?: string;
   selected?: boolean;
   title?: { runs?: { text?: string }[] };
+  thumbnail?: { thumbnails?: { url?: string; width?: number }[] };
 }
 interface Item {
   playlistPanelVideoRenderer?: Renderer;
@@ -40,7 +43,6 @@ type QueueElement = HTMLElement & {
             autoplay?: boolean;
             repeatMode?: string;
             nextQueueItemId?: unknown;
-            queueContextParams?: string;
           };
         };
       };
@@ -111,6 +113,23 @@ export const titleOf = (videoId: string) => {
   return undefined;
 };
 
+/**
+ * A song's cover: its queue item's (any version's id), else YouTube's
+ * thumbnail for it.
+ */
+export const thumbnailOf = (videoId: string) => {
+  for (const item of queueItems()) {
+    const version =
+      item.playlistPanelVideoRenderer ??
+      item.playlistPanelVideoWrapperRenderer?.primaryRenderer
+        ?.playlistPanelVideoRenderer;
+    if (!versionsOf(videoId).includes(version?.videoId ?? '')) continue;
+    const url = version?.thumbnail?.thumbnails?.at(-1)?.url;
+    if (url) return url;
+  }
+  return `https://i.ytimg.com/vi/${videoId}/default.jpg`;
+};
+
 /** Whether two ids are versions of the same song. */
 export const sameSong = (a: string, b: string) =>
   a === b || versionsOf(a).includes(b);
@@ -168,24 +187,25 @@ export const clearUpNext = (playing?: string) => {
 };
 
 /**
- * The playlist the queue plays from, if any: the page's `list`, else the
- * one named in the queue's context (a playlist's radio: that playlist).
+ * The song after the playing one plays next: take its later copies (any
+ * version) out of the queue. How many were taken out.
  */
-export const queuePlaylistId = () => {
-  const list = new URL(location.href).searchParams.get('list');
-  if (list && !list.startsWith('RD')) return list;
-  const params = queueState()?.queueContextParams;
-  if (!params) return undefined;
-  try {
-    const base64 = params.replaceAll('-', '+').replaceAll('_', '/');
-    const text = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '='));
-    return (
-      /RDAM(PL[\w-]{16,})/.exec(text)?.[1] ??
-      /(?:PL|OLAK5uy_)[\w-]{16,}/.exec(text)?.[0]
-    );
-  } catch {
-    return undefined;
+export const dropLaterCopies = (playing?: string) => {
+  const queue = queueElement();
+  // (Not while a queue row is held: it would land in the wrong place.)
+  if (!queue?.dispatch || queueDrag()) return 0;
+  const entries = queueEntries();
+  const current = playingIndex(entries, playing);
+  const next = entries[current + 1];
+  if (current < 0 || !next) return 0;
+  let dropped = 0;
+  for (let i = entries.length - 1; i > current + 1; i--) {
+    if (entries[i].ids.some((id) => next.ids.includes(id))) {
+      queue.dispatch({ type: 'REMOVE_ITEM', payload: i });
+      dropped++;
+    }
   }
+  return dropped;
 };
 
 /**
@@ -194,7 +214,7 @@ export const queuePlaylistId = () => {
  */
 export const moveToNext = (videoId: string, playing?: string) => {
   const queue = queueElement();
-  if (!queue?.dispatch) return false;
+  if (!queue?.dispatch || queueDrag()) return false;
   const entries = queueEntries();
   const current = playingIndex(entries, playing);
   const index = entries.findIndex(
@@ -215,5 +235,6 @@ export const moveToNext = (videoId: string, playing?: string) => {
       shouldAssignIds: true,
     },
   });
+  dropLaterCopies(playing);
   return true;
 };

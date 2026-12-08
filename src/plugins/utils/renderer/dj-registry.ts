@@ -47,16 +47,17 @@ export interface AutoDjStatus {
 
 /** An upcoming song whose tempo matches the playing one's. */
 export interface AutoDjMatch extends AutoDjSong {
-  /** How far its tempo is (ratio, half / double time too). */
+  /** How far its tempo is (log2 of the ratio; half / double time too). */
   gap: number;
   /** Its key fits the playing song's (or a key isn't known). */
   keyFits: boolean;
   /** It's the next song already. */
   next: boolean;
+  /** Its cover (URL). */
+  thumbnail?: string;
   /** Going back and forth with it can be started now. */
   canBack: boolean;
   /** From the playlist playing (nothing queued matches), not the queue. */
-  fromPlaylist: boolean;
 }
 
 /** Auto DJ's options for the songs. */
@@ -65,6 +66,10 @@ export interface AutoDjOptions {
   backAndForth: boolean;
   /** Only the queued songs: autoplay's suggestions aren't mixed or added. */
   queueOnly: boolean;
+  /**
+   * Play from this playlist: each next song is its best-matching song not
+   * played yet (unless one was picked by hand). None: the queue.
+   */
 }
 
 export interface DjFeatures {
@@ -101,6 +106,8 @@ export interface DjFeatures {
   autoDjBackWith: (videoId: string) => void;
   /** Take every song after the playing one out of the queue. */
   clearQueue: () => void;
+  /** Put a playlist's songs (not played yet) in the queue after the playing one. */
+  loadPlaylist: (playlistId: string) => Promise<void> | undefined;
   /** A song's tempo, under any of its versions' ids. */
   tempoOf: (videoId: string) => Tempo | undefined;
   setCrossfadeConfig: (changes: Partial<SeamlessCrossfadeConfig>) => void;
@@ -138,6 +145,41 @@ export const onAutoDjLog = (listener: (event: AutoDjEvent) => void) => {
   return () => {
     logListeners.delete(listener);
   };
+};
+
+/**
+ * Tempos this close (a ratio; half / double time too) mix for Auto DJ:
+ * next songs, going back and forth, the songs it suggests.
+ */
+export const MATCH_TEMPO = 0.08;
+
+/** Whether two Camelot keys mix (same, relative major / minor, a fifth). */
+export const camelotFit = (a: string, b: string) => {
+  const number = (code: string) => Number.parseInt(code, 10);
+  const distance = Math.abs(number(a) - number(b)) % 12;
+  if (distance === 0) return true;
+  return a.slice(-1) === b.slice(-1) && (distance === 1 || distance === 11);
+};
+
+/**
+ * How well a song fits after the playing one: `great` (tempo and key),
+ * `tempo` (tempo only, the keys clash), or not at all. An unknown key
+ * counts as fitting.
+ */
+export const songFit = (
+  playing: { bpm?: number; camelot?: string },
+  song: { bpm?: number; camelot?: string },
+): 'great' | 'tempo' | undefined => {
+  if (!playing.bpm || !song.bpm) return undefined;
+  const gap = Math.min(
+    ...[0.5, 1, 2].map((factor) =>
+      Math.abs(Math.log2((song.bpm! * factor) / playing.bpm!)),
+    ),
+  );
+  if (gap > Math.log2(1 + MATCH_TEMPO)) return undefined;
+  return !playing.camelot || !song.camelot || camelotFit(playing.camelot, song.camelot)
+    ? 'great'
+    : 'tempo';
 };
 
 /** Song seconds as m:ss. */

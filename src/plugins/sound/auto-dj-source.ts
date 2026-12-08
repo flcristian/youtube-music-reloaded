@@ -13,6 +13,7 @@ import {
   logAutoDj,
   onAutoDjLog,
 } from '@/plugins/utils/renderer/dj-registry';
+import { libraryPlaylists } from '@/plugins/utils/renderer/innertube';
 
 import { AUTO_DJ_CHANNELS } from './auto-dj-channels';
 
@@ -33,10 +34,18 @@ export type AutoDjAction =
   | { type: 'mix-now' }
   | { type: 'play-next'; videoId: string }
   | { type: 'back-with'; videoId: string }
-  | { type: 'clear-queue' };
+  | { type: 'clear-queue' }
+  | { type: 'load-playlist'; playlistId: string };
+
+/** A playlist it can play from. */
+export interface AutoDjPlaylist {
+  id: string;
+  title: string;
+}
 
 export interface AutoDjSnapshot {
   settings: SoundSettings;
+  playlists: AutoDjPlaylist[];
   status: AutoDjStatus;
   sound: AutoDjSoundStatus;
   sends: Partial<Record<Effect, number>>;
@@ -53,6 +62,8 @@ export interface AutoDjSource {
   sound: () => AutoDjSoundStatus;
   sends: () => Partial<Record<Effect, number>>;
   matches: () => AutoDjMatch[];
+  /** The user's playlists (to play from), once loaded. */
+  playlists: () => AutoDjPlaylist[];
   spectrum: () => ArrayLike<number> | undefined;
   curve: () => ArrayLike<number>;
   act: (action: AutoDjAction) => void;
@@ -64,6 +75,8 @@ export interface AutoDjSource {
 export class LocalSource implements AutoDjSource {
   private bins?: Float32Array<ArrayBuffer>;
   private readonly levels = new Float32Array(POINTS);
+  private library?: AutoDjPlaylist[];
+  private libraryLoading = false;
 
   constructor(
     private readonly engine: AutoDjSound,
@@ -85,6 +98,25 @@ export class LocalSource implements AutoDjSource {
 
   matches() {
     return getDjFeatures()?.autoDjMatches() ?? [];
+  }
+
+  playlists() {
+    if (!this.library && !this.libraryLoading) {
+      this.libraryLoading = true;
+      libraryPlaylists()
+        .then((found) => {
+          const liked = { id: 'LM', title: t('plugins.sound.auto-dj.liked') };
+          this.library = [
+            liked,
+            ...found
+              .filter((playlist) => playlist.playlistId !== 'LM')
+              .map((playlist) => ({ id: playlist.playlistId, title: playlist.title })),
+          ];
+        })
+        .catch(() => {})
+        .finally(() => (this.libraryLoading = false));
+    }
+    return this.library ?? [];
   }
 
   spectrum() {
@@ -134,6 +166,9 @@ export class LocalSource implements AutoDjSource {
       case 'clear-queue':
         features?.clearQueue();
         break;
+      case 'load-playlist':
+        features?.loadPlaylist(action.playlistId)?.catch(console.warn);
+        break;
     }
   }
 
@@ -150,6 +185,7 @@ export class LocalSource implements AutoDjSource {
     const spectrum = this.spectrum();
     return {
       settings: this.settings(),
+      playlists: this.playlists(),
       status: this.status(),
       sound: this.sound(),
       sends: this.sends(),
@@ -197,6 +233,10 @@ export class RemoteSource implements AutoDjSource {
 
   matches() {
     return this.last.matches;
+  }
+
+  playlists() {
+    return this.last.playlists;
   }
 
   spectrum() {

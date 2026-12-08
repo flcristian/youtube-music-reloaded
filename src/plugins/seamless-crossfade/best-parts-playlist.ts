@@ -89,7 +89,7 @@ const isSelected = (item: QueueItem) => {
  * followed it is dropped), in one go. False if the queue can't be changed
  * this way.
  */
-const replaceUpNext = async (videoIds: string[]) => {
+export const replaceUpNext = async (videoIds: string[]) => {
   const queue = queueElement();
   const state = queueState();
   if (!queue?.dispatch || !state?.items) return false;
