@@ -10,7 +10,7 @@ import {
   tempoCache,
 } from '@/plugins/waveform-seekbar/tempo';
 
-import { moveToNext, upcomingSongs, versionsOf } from './queue';
+import { moveToNext, sameSong, upcomingSongs, versionsOf } from './queue';
 import {
   STYLE_LENGTHS,
   type TransitionOverride,
@@ -54,12 +54,22 @@ const CALMER = 0.7;
 const LIVELIER = 1.3;
 
 /** How far apart two tempos are (log2 ratio, half/double time allowed). */
-const tempoGap = (playing: Tempo, next: Tempo) =>
+export const tempoGap = (playing: Tempo, next: Tempo) =>
   Math.min(
     ...[0.5, 1, 2].map((factor) =>
       Math.abs(Math.log2((next.bpm * factor) / playing.bpm)),
     ),
   );
+
+/**
+ * Whether two songs can be beat-matched: tempos within `tolerance` (a
+ * ratio; half / double time too).
+ */
+export const tempoMatches = (
+  playing: Tempo,
+  next: Tempo,
+  tolerance = MATCHABLE,
+) => tempoGap(playing, next) <= Math.log2(1 + tolerance);
 
 /** The transition that suits going from `playing` to `next`. */
 export const transitionBetween = (
@@ -119,6 +129,8 @@ export class DjShuffle {
   private timer?: ReturnType<typeof setInterval>;
   /** The playing song already given a next song. */
   private arranged?: string;
+  /** Songs whose next song is already chosen (Auto DJ going back). */
+  private readonly held = new Set<string>();
   private run = 0;
 
   constructor(
@@ -153,7 +165,19 @@ export class DjShuffle {
     if (this.songs.size !== before) this.arranged = undefined;
   }
 
+  /** Leave this song's next song alone while it plays (again: release). */
+  hold(videoId: string) {
+    this.held.add(videoId);
+    // The song before comes back after it: it gets a next song again then.
+    this.arranged = undefined;
+  }
+
+  release(videoId: string) {
+    this.held.delete(videoId);
+  }
+
   stop() {
+    this.held.clear();
     this.run++;
     clearInterval(this.timer);
     this.timer = undefined;
@@ -193,6 +217,7 @@ export class DjShuffle {
       return;
     }
     if (this.arranged === playing) return;
+    if (versionsOf(playing).some((id) => this.held.has(id))) return;
     const end = this.partEnd(playing) ?? this.api.getDuration();
     if (end - this.api.getCurrentTime() < SETTLED) return;
     const current = tempoOf(playing);
@@ -207,9 +232,14 @@ export class DjShuffle {
       if (!best || score < best.score) best = { id, score };
     }
     if (!best) return;
-    moveToNext(best.id, playing);
+    // Autoplay's songs can't be moved: only the one coming up anyway.
+    const next = upcomingSongs(playing)[0]?.[0];
+    const placed =
+      moveToNext(best.id, playing) || (!!next && sameSong(next, best.id));
     const chosen = tempoOf(best.id);
-    if (chosen) this.suggest(best.id, transitionBetween(current, chosen));
+    if (placed && chosen) {
+      this.suggest(best.id, transitionBetween(current, chosen));
+    }
     // Settled once every remaining song was considered.
     const unanalysed = upcomingSongs(this.api.getVideoData()?.video_id).some(
       (ids) =>

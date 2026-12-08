@@ -19,6 +19,7 @@ import {
   getLoadedRendererPlugin,
   hotSwapRendererPlugin,
   loadAllRendererPlugins,
+  rendererPluginDefinition,
 } from './loader/renderer';
 import { startingPages } from './providers/extracted-data';
 import { setupSongInfo } from './providers/song-info-front';
@@ -575,4 +576,18 @@ const initObserver = async () => {
   });
 };
 
-initObserver().then(preload).then(main);
+// The Auto DJ view's own window: only the view (no plugins, no player),
+// from the sound plugin (reached through the loader, so that editing it
+// still swaps it in place rather than reloading the app).
+if (location.hash === '#auto-dj-window') {
+  preload()
+    .then(async () => {
+      const renderer = (await rendererPluginDefinition('sound'))?.renderer as
+        | { ownWindow?: () => void }
+        | undefined;
+      renderer?.ownWindow?.();
+    })
+    .catch(console.error);
+} else {
+  initObserver().then(preload).then(main);
+}

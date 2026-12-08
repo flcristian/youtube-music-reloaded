@@ -40,7 +40,31 @@ export interface AutoDjStatus {
     transition?: { style: string; length: number };
     /** Where it starts playing (song seconds). */
     startAt?: number;
+    /** It's the song before, coming back (a later part of it). */
+    back?: boolean;
   };
+}
+
+/** An upcoming song whose tempo matches the playing one's. */
+export interface AutoDjMatch extends AutoDjSong {
+  /** How far its tempo is (ratio, half / double time too). */
+  gap: number;
+  /** Its key fits the playing song's (or a key isn't known). */
+  keyFits: boolean;
+  /** It's the next song already. */
+  next: boolean;
+  /** Going back and forth with it can be started now. */
+  canBack: boolean;
+  /** From the playlist playing (nothing queued matches), not the queue. */
+  fromPlaylist: boolean;
+}
+
+/** Auto DJ's options for the songs. */
+export interface AutoDjOptions {
+  /** Now and then go back to the song before (A → B → A). */
+  backAndForth: boolean;
+  /** Only the queued songs: autoplay's suggestions aren't mixed or added. */
+  queueOnly: boolean;
 }
 
 export interface DjFeatures {
@@ -68,6 +92,15 @@ export interface DjFeatures {
   setAutoDj: (on: boolean) => void;
   autoDjRunning: () => boolean;
   autoDjStatus: () => AutoDjStatus;
+  setAutoDjOptions: (options: AutoDjOptions) => void;
+  /** Upcoming songs that match the playing one, best first. */
+  autoDjMatches: () => AutoDjMatch[];
+  /** Mix into this song after the playing one. */
+  autoDjPlayNext: (videoId: string) => void;
+  /** Go back and forth with this song (playing → it → back). */
+  autoDjBackWith: (videoId: string) => void;
+  /** Take every song after the playing one out of the queue. */
+  clearQueue: () => void;
   /** A song's tempo, under any of its versions' ids. */
   tempoOf: (videoId: string) => Tempo | undefined;
   setCrossfadeConfig: (changes: Partial<SeamlessCrossfadeConfig>) => void;

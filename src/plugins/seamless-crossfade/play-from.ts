@@ -1102,18 +1102,28 @@ export class PlayFrom {
    * Queue `videoId` without a menu (e.g. from the MCP bridge): builds the
    * same "Play next" / "Add to queue" action the song menu has.
    */
-  enqueueSong(videoId: string, interval: Interval, position: InsertPosition) {
-    this.enqueue(videoId, interval, {
-      serviceEndpoint: {
-        queueAddEndpoint: {
-          queueTarget: {
-            videoId,
-            onEmptyQueue: { watchEndpoint: { videoId } },
+  enqueueSong(
+    videoId: string,
+    interval: Interval,
+    position: InsertPosition,
+    transition?: TransitionOverride,
+  ) {
+    this.enqueue(
+      videoId,
+      interval,
+      {
+        serviceEndpoint: {
+          queueAddEndpoint: {
+            queueTarget: {
+              videoId,
+              onEmptyQueue: { watchEndpoint: { videoId } },
+            },
+            queueInsertPosition: position,
           },
-          queueInsertPosition: position,
         },
       },
-    });
+      transition,
+    );
   }
 
   private enqueue(

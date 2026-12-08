@@ -141,6 +141,15 @@ export default createPlugin<
           setPartEnd: (end) => parts.setPartEnd(end),
           transitionFor: (videoId) => parts.transitionFor(videoId, false),
           lead: () => this.crossfader?.transitionLead(),
+          suggest: (videoId, transition) =>
+            parts.suggestTransition(videoId, transition),
+          enqueueNext: (videoId, interval, transition) =>
+            parts.enqueueSong(
+              videoId,
+              interval,
+              'INSERT_AFTER_CURRENT_VIDEO',
+              transition,
+            ),
         },
         this.djShuffle,
         () => this.config.bestPartLength,
@@ -202,6 +211,11 @@ export default createPlugin<
         setAutoDj: (on) => (on ? this.autoDj?.start() : this.autoDj?.stop()),
         autoDjRunning: () => !!this.autoDj?.running,
         autoDjStatus: () => this.autoDj?.status() ?? {},
+        setAutoDjOptions: (options) => this.autoDj?.setOptions(options),
+        autoDjMatches: () => this.autoDj?.matches() ?? [],
+        autoDjPlayNext: (videoId) => this.autoDj?.playNext(videoId),
+        autoDjBackWith: (videoId) => this.autoDj?.backAndForthWith(videoId),
+        clearQueue: () => this.autoDj?.clearQueue(),
         tempoOf,
       });
 

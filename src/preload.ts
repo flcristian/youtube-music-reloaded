@@ -40,7 +40,8 @@ new MutationObserver((mutations, observer) => {
 
 loadI18n().then(async () => {
   await setLanguage(config.get('options.language') ?? 'en');
-  await loadAllPreloadPlugins();
+  // (Not in the Auto DJ view's own window: it's only the view.)
+  if (location.hash !== '#auto-dj-window') await loadAllPreloadPlugins();
 });
 
 ipcRenderer.on('plugin:unload', async (_, id: string) => {

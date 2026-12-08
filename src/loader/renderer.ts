@@ -112,6 +112,10 @@ export const forceLoadRendererPlugin = async (id: string) => {
   }
 };
 
+/** A plugin's definition (not started). */
+export const rendererPluginDefinition = async (id: string) =>
+  (await rendererPlugins())[id];
+
 export const loadAllRendererPlugins = async () => {
   const pluginConfigs = window.mainConfig.plugins.getPlugins();
 

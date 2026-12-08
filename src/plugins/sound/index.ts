@@ -2,7 +2,11 @@ import { t } from '@/i18n';
 import { createPlugin } from '@/utils';
 
 import { AutoDjSound } from './auto-dj';
+import { AUTO_DJ_CHANNELS } from './auto-dj-channels';
 import { AutoDjPanel, isAutoDjShortcut } from './auto-dj-panel';
+import { type AutoDjAction, LocalSource } from './auto-dj-source';
+import { startAutoDjWindow } from './auto-dj-window';
+import { backend } from './backend';
 import { SoundChain } from './chain';
 import { isToggleShortcut, SoundPanel } from './panel';
 import {
@@ -29,6 +33,14 @@ const userLows = (sound: Sound | undefined) => {
 
 /** How long after the last change it's saved, in ms. */
 const SAVE_DELAY = 300;
+/** How often the view's own window is sent what to show, in ms. */
+const STREAM_EVERY = 33;
+/** What the app's window hears from the view's own window. */
+const VIEW_CHANNELS = [
+  AUTO_DJ_CHANNELS.ready,
+  AUTO_DJ_CHANNELS.closed,
+  AUTO_DJ_CHANNELS.action,
+];
 
 export default createPlugin<
   unknown,
@@ -41,7 +53,13 @@ export default createPlugin<
     panel?: SoundPanel;
     onKeyDown?: (event: KeyboardEvent) => void;
     saveTimer?: ReturnType<typeof setTimeout>;
+    /** Streaming to the view's own window (it's open). */
+    streaming?: ReturnType<typeof setInterval>;
+    unlog?: () => void;
+    stopStream: () => void;
     teardown: () => void;
+    /** The view's own window: show only the view (not started as usual). */
+    ownWindow: () => void;
   },
   SoundConfig
 >({
@@ -49,12 +67,14 @@ export default createPlugin<
   description: () => t('plugins.sound.description'),
   restartNeeded: false,
   config: { enabled: true, sound: DEFAULT_SOUND },
+  backend,
   renderer: {
-    async start({ getConfig, setConfig }) {
+    async start({ getConfig, setConfig, ipc }) {
       const config = await getConfig();
       // Started again without a stop (the app does that the first time
       // its settings are saved): one shortcut, one panel, one chain.
       this.teardown();
+      for (const channel of VIEW_CHANNELS) ipc.removeAllListeners(channel);
       const settings = loadSettings(config.sound);
       const chain = new SoundChain();
       this.chain = chain;
@@ -79,10 +99,33 @@ export default createPlugin<
         }, SAVE_DELAY);
       });
       const panel = this.panel;
-      this.autoDjPanel = new AutoDjPanel(
+      const source = new LocalSource(
         autoDj,
         () => panel.current,
         (patch) => panel.patch(patch),
+      );
+      this.autoDjPanel = new AutoDjPanel(source, {
+        popOut: () => {
+          this.autoDjPanel?.close();
+          ipc.send(AUTO_DJ_CHANNELS.open);
+        },
+      });
+      // The view's own window: sent its past log, then what to show, live;
+      // what's clicked there is done here.
+      ipc.on(AUTO_DJ_CHANNELS.ready, () => {
+        this.stopStream();
+        ipc.send(AUTO_DJ_CHANNELS.log, source.log());
+        this.unlog = source.onLog((event) =>
+          ipc.send(AUTO_DJ_CHANNELS.log, [event]),
+        );
+        this.streaming = setInterval(
+          () => ipc.send(AUTO_DJ_CHANNELS.snapshot, source.snapshot()),
+          STREAM_EVERY,
+        );
+      });
+      ipc.on(AUTO_DJ_CHANNELS.closed, () => this.stopStream());
+      ipc.on(AUTO_DJ_CHANNELS.action, (action: AutoDjAction) =>
+        source.act(action),
       );
       this.onKeyDown = (event) => {
         const sound = isToggleShortcut(event);
@@ -90,6 +133,8 @@ export default createPlugin<
         event.preventDefault();
         event.stopPropagation();
         if (sound) this.panel?.toggle();
+        // Popped out: its window comes to the front.
+        else if (this.streaming) ipc.send(AUTO_DJ_CHANNELS.open);
         else this.autoDjPanel?.toggle();
       };
       window.addEventListener('keydown', this.onKeyDown, true);
@@ -100,11 +145,24 @@ export default createPlugin<
       this.autoDj?.setApi(api);
     },
 
-    stop() {
+    stop({ ipc }) {
       this.teardown();
+      for (const channel of VIEW_CHANNELS) ipc.removeAllListeners(channel);
+    },
+
+    ownWindow() {
+      startAutoDjWindow();
+    },
+
+    stopStream() {
+      clearInterval(this.streaming);
+      this.streaming = undefined;
+      this.unlog?.();
+      this.unlog = undefined;
     },
 
     teardown() {
+      this.stopStream();
       if (this.onKeyDown) {
         window.removeEventListener('keydown', this.onKeyDown, true);
         this.onKeyDown = undefined;

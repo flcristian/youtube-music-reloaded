@@ -974,7 +974,20 @@
           "balance": "Echilibrat {{title}}: bas {{bass}}, înalte {{treble}}",
           "move": "{{move}} în fraza de la {{time}} ({{direction}}): {{build}} intrare, {{back}} ieșire, {{depth}}",
           "called-off": "{{move}} anulat (piesa oprită, mutată sau schimbată)",
-          "mix-now": "Mixează acum spre piesa următoare (cerut)"
+          "mix-now": "Mixează acum spre piesa următoare (cerut)",
+          "back-planned": "Dus-întors: {{title}} până la {{cut}}, apoi {{next}}, apoi înapoi la {{title}} de la {{time}}",
+          "back-queued": "{{title}} pus din nou în coadă, de la {{time}}",
+          "back-off": "Nu mai revine la {{title}}",
+          "back-skip": "Nu revine la {{title}}: {{reason}}",
+          "back-why": {
+            "used": "a mai revenit deja cu una dintre ele",
+            "tempo": "nimic din ce urmează nu e aproape de {{bpm}} BPM",
+            "no-part": "nu mai are o parte bună care să nu fi cântat deja",
+            "late": "prea aproape de ieșirea din ea"
+          },
+          "back-bring": "{{title}} adusă următoarea ({{bpm}} BPM, pentru dus-întors)",
+          "chosen": "Ai ales {{title}} următoarea",
+          "cleared": "Coada golită ({{count}} melodii)"
         },
         "expand": "Mărește",
         "minimize": "Micșorează",
@@ -1021,7 +1034,25 @@
           "up": "↑ spre o parte mai mare",
           "down": "↓ spre o parte mai calmă",
           "same": "→ la fel"
-        }
+        },
+        "back-and-forth": "Revino la piesa de dinainte",
+        "back-and-forth-hint": "Când piesa următoare se mixează pe beat cu cea care cântă, din când în când cântă după ea o parte mai târzie din cea de acum (A → B → A)",
+        "pop-out": "Deschide în fereastră separată",
+        "matches-title": "Melodii potrivite",
+        "matches-hint": "În coada ta, în jur de {{bpm}} BPM. Următoarea: mixează în ea după melodia asta. ↩: melodia asta, apoi ea, apoi înapoi la asta.",
+        "matches-none": "Încă nimic din coadă sau din playlist în jur de {{bpm}} BPM",
+        "matches-off": "Pornește Auto DJ ca să mixezi în ele",
+        "play-next": "Următoarea",
+        "is-next": "Următoarea ✓",
+        "play-next-hint": "Mixează în ea după melodia asta",
+        "back-with-hint": "Dus-întors: o bucată din melodia asta, apoi ea, apoi înapoi la asta",
+        "key-fits": "Tonalitatea ei se potrivește cu a melodiei asteia",
+        "key-clash": "Tonalitatea ei nu se potrivește cu a melodiei asteia",
+        "clear-queue": "Golește coada",
+        "clear-queue-hint": "Scoate din coadă toate melodiile de după asta",
+        "queue-only": "Doar coada mea (fără melodii de la redare automată)",
+        "queue-only-hint": "Auto DJ mixează doar melodiile puse de tine în coadă: sugestiile redării automate nu sunt alese, adăugate sau mixate",
+        "matches-playlist": "Nimic din coadă nu se potrivește: din playlistul care rulează, în jur de {{bpm}} BPM. Următoarea: mixează în ea după melodia asta. ↩: melodia asta, apoi ea, apoi înapoi la asta."
       },
       "panel": {
         "on": "Pornit",

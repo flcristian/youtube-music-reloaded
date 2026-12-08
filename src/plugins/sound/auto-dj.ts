@@ -689,6 +689,10 @@ export class AutoDjSound {
   private lastMove?: Move;
   private amount = 0.45;
   private eq = true;
+  private backAndForth = true;
+  private queueOnly = false;
+  /** The song-side options last given (sent again if they change). */
+  private sentOptions?: string;
 
   start() {
     this.unlisten = onMasterBus((context) => {
@@ -714,6 +718,8 @@ export class AutoDjSound {
   configure(settings: SoundSettings) {
     this.moves = settings.autoDjMoves;
     this.amount = settings.autoDjAmount;
+    this.backAndForth = settings.autoDjBackAndForth;
+    this.queueOnly = settings.autoDjQueueOnly;
     const eq = settings.autoDjEq;
     if (eq === this.eq) return;
     this.eq = eq;
@@ -813,7 +819,18 @@ export class AutoDjSound {
     if (!this.on) return;
     // The songs: the crossfade plugin (once it's up; again if restarted).
     const features = getDjFeatures();
-    if (features && !features.autoDjRunning()) features.setAutoDj(true);
+    if (features && !features.autoDjRunning()) {
+      features.setAutoDj(true);
+      this.sentOptions = undefined;
+    }
+    const options = {
+      backAndForth: this.backAndForth,
+      queueOnly: this.queueOnly,
+    };
+    if (features && JSON.stringify(options) !== this.sentOptions) {
+      features.setAutoDjOptions(options);
+      this.sentOptions = JSON.stringify(options);
+    }
     const nodes = this.nodes;
     const api = this.api;
     if (!nodes || !api) return;

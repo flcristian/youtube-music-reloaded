@@ -80,6 +80,10 @@ export const bestPartStart = (
   graph: Point[],
   length: number,
   seconds: number,
+  /** Only parts starting this late (s) or later… */
+  after = 0,
+  /** …and not overlapping this stretch (s). */
+  avoid?: { start: number; end: number },
 ) => {
   if (seconds >= length - INTRO - OUTRO) return 0;
   const body = graph.filter((point) => point.at >= INTRO);
@@ -102,10 +106,12 @@ export const bestPartStart = (
     return { at: point.at, value: point.value - trend };
   });
 
-  let best = INTRO;
+  const first = Math.max(INTRO, after);
+  let best = first;
   let bestScore = -Infinity;
-  for (let start = INTRO; start + seconds <= length - OUTRO; start += STEP) {
+  for (let start = first; start + seconds <= length - OUTRO; start += STEP) {
     const end = start + seconds;
+    if (avoid && start < avoid.end && end > avoid.start) continue;
     let score = 0;
     for (const point of above) {
       if (point.at >= start && point.at < end) score += point.value;

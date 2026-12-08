@@ -1,26 +1,24 @@
 /**
  * The Auto DJ view (Cmd+Shift+D): a floating window over the app (drag it
  * by its title bar, resize it from its corner), that can shrink to a mini
- * bar. It turns Auto DJ on / off,
+ * bar, or pop out into a window of its own. It turns Auto DJ on / off,
  * picks its moves, and shows it working live: the playing song's part and
  * where it mixes out, the phrase it's in (beat by beat) with the move
  * coming up, the next song and the transition into it, the music's
- * spectrum with Auto DJ's EQ and filters over it, and its log.
+ * spectrum with Auto DJ's EQ and filters over it, and its log. A sidebar
+ * lists the upcoming songs that match the playing one, to mix into next or
+ * go back and forth with.
  */
 import { t } from '@/i18n';
 import {
   type AutoDjEvent,
+  type AutoDjMatch,
   type AutoDjSong,
   type AutoDjStatus,
-  autoDjLog,
   clockTime,
-  getDjFeatures,
-  logAutoDj,
-  onAutoDjLog,
 } from '@/plugins/utils/renderer/dj-registry';
 
 import {
-  type AutoDjSound,
   type AutoDjSoundStatus,
   type Effect,
   beatsText,
@@ -30,6 +28,12 @@ import {
   moveLayers,
   moveName,
 } from './auto-dj';
+import {
+  type AutoDjSource,
+  HIGH_HZ,
+  LOW_HZ,
+  SPECTRUM_HZ,
+} from './auto-dj-source';
 import {
   AUTO_DJ_COMBOS,
   AUTO_DJ_MOVES,
@@ -51,9 +55,7 @@ export const isAutoDjShortcut = (event: KeyboardEvent) =>
 
 /** Text is refreshed this often (ms); the spectrum and beats every frame. */
 const TEXT_EVERY = 200;
-/** Spectrum: frequencies shown (Hz), and levels (dB). */
-const LOW_HZ = 20;
-const HIGH_HZ = 20_000;
+/** Spectrum: levels shown (dB). */
 const FLOOR_DB = -100;
 const TOP_DB = -20;
 /** Auto DJ's curve: ± this many dB fills the height. */
@@ -61,7 +63,8 @@ const CURVE_DB = 30;
 const LOG_SHOWN = 40;
 const BEATS = 32;
 /** Where the window is, its size, and how it's shown (kept between uses). */
-const STORE = 'peard:auto-dj-view';
+// (A new name with the sidebar: the old, narrow size isn't used.)
+const STORE = 'peard:auto-dj-view-2';
 const MARGIN = 8;
 
 type Mode = 'full' | 'mini';
@@ -72,7 +75,7 @@ interface Place {
   height: number;
   mode: Mode;
 }
-const DEFAULT_PLACE: Place = { width: 440, height: 720, mode: 'full' };
+const DEFAULT_PLACE: Place = { width: 720, height: 720, mode: 'full' };
 const MIN_WIDTH = 320;
 const MIN_HEIGHT = 240;
 
@@ -124,6 +127,13 @@ const songMeta = (song: AutoDjSong) =>
 const styleName = (style: string) =>
   t(`plugins.seamless-crossfade.settings.style.${style}`);
 
+export interface AutoDjPanelOptions {
+  /** It's in a window of its own (filling it). */
+  ownWindow?: boolean;
+  /** Pop it out into a window of its own. */
+  popOut?: () => void;
+}
+
 export class AutoDjPanel {
   private host?: HTMLElement;
   private frame?: number;
@@ -131,19 +141,25 @@ export class AutoDjPanel {
   private unlisten?: () => void;
   private resizer?: ResizeObserver;
   private place = loadPlace();
-  private frequencies?: Float32Array<ArrayBuffer>;
-  private spectrum?: Float32Array<ArrayBuffer>;
   private readonly fields: Record<string, HTMLElement> = {};
   private cells: HTMLElement[] = [];
   private miniCells: HTMLElement[] = [];
   private moveButtons = new Map<Move, { toggle: HTMLInputElement; cue: HTMLButtonElement }>();
   private beatShown = '';
+  private matchesShown = '';
 
   constructor(
-    private readonly sound: AutoDjSound,
-    private readonly settings: () => SoundSettings,
-    private readonly change: (patch: Partial<SoundSettings>) => void,
+    private readonly source: AutoDjSource,
+    private readonly options: AutoDjPanelOptions = {},
   ) {}
+
+  private settings() {
+    return this.source.settings();
+  }
+
+  private change(patch: Partial<SoundSettings>) {
+    this.source.act({ type: 'change', patch });
+  }
 
   toggle() {
     if (this.host) this.close();
@@ -160,16 +176,21 @@ export class AutoDjPanel {
         const keyboard = event as KeyboardEvent;
         if (isAutoDjShortcut(keyboard)) return;
         event.stopPropagation();
-        if (type === 'keydown' && keyboard.key === 'Escape') {
+        if (
+          type === 'keydown' &&
+          keyboard.key === 'Escape' &&
+          !this.options.ownWindow
+        ) {
           this.close();
         }
       });
     }
     shadow.innerHTML = `<style>${styles}</style>`;
+    if (this.options.ownWindow) host.classList.add('own-window');
     this.host = host;
     document.body.append(host);
     this.render();
-    this.unlisten = onAutoDjLog((event) => this.addLog(event));
+    this.unlisten = this.source.onLog((event) => this.addLog(event));
     window.addEventListener('resize', this.onWindowResize);
     this.startLoop();
   }
@@ -186,13 +207,16 @@ export class AutoDjPanel {
     this.cells = [];
     this.miniCells = [];
     this.moveButtons.clear();
+    this.matchesShown = '';
   }
 
   private startLoop() {
     this.stopLoop();
     const loop = (now: number) => {
       this.frame = requestAnimationFrame(loop);
-      if (this.place.mode === 'full') this.drawSpectrum();
+      if (this.place.mode === 'full' || this.options.ownWindow) {
+        this.drawSpectrum();
+      }
       this.showBeat();
       if (now - this.lastText >= TEXT_EVERY) {
         this.lastText = now;
@@ -217,7 +241,7 @@ export class AutoDjPanel {
   private applyPlace() {
     const host = this.host;
     const win = host?.shadowRoot?.querySelector<HTMLElement>('.window');
-    if (!host || !win) return;
+    if (!host || !win || this.options.ownWindow) return;
     const mini = this.place.mode === 'mini';
     const width = Math.min(this.place.width, window.innerWidth - (2 * MARGIN));
     win.style.width = `${width}px`;
@@ -282,7 +306,9 @@ export class AutoDjPanel {
     this.miniCells = [];
     this.moveButtons.clear();
     this.beatShown = '';
-    const mini = this.place.mode === 'mini';
+    const own = !!this.options.ownWindow;
+    const mini = !own && this.place.mode === 'mini';
+    this.matchesShown = '';
 
     const win = el('div', mini ? 'window mini' : 'window');
     win.setAttribute('role', 'dialog');
@@ -314,9 +340,16 @@ export class AutoDjPanel {
     size.addEventListener('click', () => this.setMode(mini ? 'full' : 'mini'));
     const close = iconButton('close', '✕', t(key('close')));
     close.addEventListener('click', () => this.close());
-    buttons.append(size, close);
+    const popOut = this.options.popOut;
+    if (popOut) {
+      const pop = iconButton('pop', '⧉', t(key('pop-out')));
+      pop.addEventListener('click', () => popOut());
+      buttons.append(pop);
+    }
+    // (Its own window has the system's buttons.)
+    if (!own) buttons.append(size, close);
     bar.append(title, power, buttons);
-    this.makeDraggable(bar);
+    if (!own) this.makeDraggable(bar);
     win.append(bar);
 
     if (mini) this.renderMini(win);
@@ -324,7 +357,7 @@ export class AutoDjPanel {
 
     shadow.append(win);
     this.applyPlace();
-    if (!mini) {
+    if (!mini && !own) {
       // Resized from its corner: remember the size.
       this.resizer = new ResizeObserver(() => {
         const box = win.getBoundingClientRect();
@@ -394,16 +427,45 @@ export class AutoDjPanel {
 
     // Up next.
     const next = el('section', 'card');
+    const nextHead = el('div', 'card-head');
+    const clear = el('button', 'action', t(key('clear-queue')));
+    clear.type = 'button';
+    clear.title = t(key('clear-queue-hint'));
+    clear.addEventListener('click', () =>
+      this.source.act({ type: 'clear-queue' }),
+    );
+    f.clearQueue = clear;
+    nextHead.append(el('div', 'card-label', t(key('next'))), clear);
     f.nextTitle = el('div', 'song-title');
     f.nextMeta = el('div', 'meta');
     f.transition = el('div', 'transition');
     f.nextStart = el('div', 'meta');
+    const backToggle = el('label', 'eq-toggle back-toggle');
+    const backInput = document.createElement('input');
+    backInput.type = 'checkbox';
+    backInput.addEventListener('change', () =>
+      this.change({ autoDjBackAndForth: backInput.checked }),
+    );
+    f.backInput = backInput;
+    backToggle.title = t(key('back-and-forth-hint'));
+    backToggle.append(backInput, el('span', '', t(key('back-and-forth'))));
+    const queueToggle = el('label', 'eq-toggle');
+    const queueInput = document.createElement('input');
+    queueInput.type = 'checkbox';
+    queueInput.addEventListener('change', () =>
+      this.change({ autoDjQueueOnly: queueInput.checked }),
+    );
+    f.queueInput = queueInput;
+    queueToggle.title = t(key('queue-only-hint'));
+    queueToggle.append(queueInput, el('span', '', t(key('queue-only'))));
     next.append(
-      el('div', 'card-label', t(key('next'))),
+      nextHead,
       f.nextTitle,
       f.nextMeta,
       f.transition,
       f.nextStart,
+      backToggle,
+      queueToggle,
     );
 
     // The sound: the move, spectrum and Auto DJ's curve, the sends.
@@ -455,7 +517,7 @@ export class AutoDjPanel {
       cue.title = t(key('cue'));
       cue.setAttribute('aria-label', `${t(key('cue'))}: ${moveName(move)}`);
       cue.addEventListener('click', () => {
-        this.sound.cue(move);
+        this.source.act({ type: 'cue', move });
         this.update();
       });
       if ((AUTO_DJ_COMBOS as readonly Move[]).includes(move)) {
@@ -498,26 +560,36 @@ export class AutoDjPanel {
     const log = el('section', 'card');
     f.log = el('ol', 'log');
     log.append(el('div', 'card-label', t(key('log-title'))), f.log);
-    for (const event of autoDjLog().slice(-LOG_SHOWN)) this.addLog(event);
+    for (const event of this.source.log().slice(-LOG_SHOWN)) this.addLog(event);
 
-    body.append(f.off, now, next, sound, moves, log);
+    // The sidebar: upcoming songs that match the playing one.
+    const side = el('aside', 'side');
+    const matches = el('section', 'card');
+    f.matchesHint = el('div', 'meta');
+    f.matches = el('ol', 'matches');
+    matches.append(
+      el('div', 'card-label', t(key('matches-title'))),
+      f.matchesHint,
+      f.matches,
+    );
+    side.append(matches);
+
+    const main = el('div', 'main-col');
+    main.append(f.off, now, next, sound, moves, log);
+    body.append(main, side);
     const footer = el('div', 'footer', t(key('hint'), { shortcut: AUTO_DJ_SHORTCUT }));
     win.append(body, footer);
   }
 
   /** Start the mix into the next song now (its transition, as picked). */
   private mixNow() {
-    const features = getDjFeatures();
-    const status = features?.autoDjStatus();
-    if (!features || !status?.playing || !status.next) return;
-    const lead = features.transitionLead() ?? 8;
-    features.setPartEnd(status.playing.time + lead + 0.5);
-    logAutoDj(t(key('log.mix-now')));
+    this.source.act({ type: 'mix-now' });
   }
 
   private addLog(event: AutoDjEvent) {
     const list = this.fields.log;
-    if (!list || !this.host || !list.isConnected) return;
+    // (Also before the list is on the page: the view filling in its past.)
+    if (!list || !this.host) return;
     list.querySelector('.empty')?.remove();
     const item = el('li', 'entry');
     const time = new Date(event.at).toLocaleTimeString([], {
@@ -539,9 +611,9 @@ export class AutoDjPanel {
     (f.switch as HTMLInputElement).checked = on;
     f.dot?.classList.toggle('on', on);
     this.host.shadowRoot?.querySelector('.window')?.classList.toggle('is-off', !on);
-    const status: AutoDjStatus = getDjFeatures()?.autoDjStatus() ?? {};
-    const sound = this.sound.status();
-    if (this.place.mode === 'mini') {
+    const status: AutoDjStatus = this.source.status();
+    const sound = this.source.sound();
+    if (this.place.mode === 'mini' && !this.options.ownWindow) {
       this.showMini(status, sound);
       return;
     }
@@ -550,6 +622,7 @@ export class AutoDjPanel {
     }
     this.showSongs(status, sound);
     this.showSound(status, sound);
+    this.showMatches(status, on);
     for (const [move, { toggle, cue }] of this.moveButtons) {
       toggle.checked = settings.autoDjMoves.includes(move);
       cue.classList.toggle('cued', sound.cued === move);
@@ -562,6 +635,9 @@ export class AutoDjPanel {
     }
     f.amountValue.textContent = `${Math.round(settings.autoDjAmount * 100)}%`;
     (f.eqInput as HTMLInputElement).checked = settings.autoDjEq;
+    (f.backInput as HTMLInputElement).checked = settings.autoDjBackAndForth;
+    (f.queueInput as HTMLInputElement).checked = settings.autoDjQueueOnly;
+    (f.clearQueue as HTMLButtonElement).disabled = !status.playing;
     (f.mixNow as HTMLButtonElement).disabled = !status.playing || !status.next;
   }
 
@@ -598,7 +674,7 @@ export class AutoDjPanel {
     const playing = status.playing;
     const next = status.next;
     f.miniSongs.textContent = playing
-      ? `${playing.title ?? playing.videoId}${next ? `  →  ${next.title ?? next.videoId}` : ''}`
+      ? `${playing.title ?? playing.videoId}${next ? `  ${next.back ? '↩' : '→'}  ${next.title ?? next.videoId}` : ''}`
       : t(key('nothing'));
     f.miniTime.textContent =
       playing?.mixAt !== undefined
@@ -671,7 +747,9 @@ export class AutoDjPanel {
           : '';
 
     const next = status.next;
-    f.nextTitle.textContent = next?.title ?? next?.videoId ?? t(key('no-next'));
+    f.nextTitle.textContent = next
+      ? `${next.back ? '↩ ' : ''}${next.title ?? next.videoId}`
+      : t(key('no-next'));
     f.nextMeta.textContent = next ? songMeta(next) : '';
     f.transition.textContent = next?.transition
       ? t(key('transition'), {
@@ -704,7 +782,7 @@ export class AutoDjPanel {
           impact: String(Math.round(move.impact * 100)),
         })
       : '';
-    f.sends.textContent = Object.entries(this.sound.sends())
+    f.sends.textContent = Object.entries(this.source.sends())
       .filter(([, level]) => level > 0.02)
       .map(
         ([effect, level]) =>
@@ -727,9 +805,10 @@ export class AutoDjPanel {
 
   /** The phrase meter: beats gone, the beat now, the move's beats. */
   private showBeat() {
-    const cells = this.place.mode === 'mini' ? this.miniCells : this.cells;
+    const mini = this.place.mode === 'mini' && !this.options.ownWindow;
+    const cells = mini ? this.miniCells : this.cells;
     if (!cells.length) return;
-    const sound = this.sound.status();
+    const sound = this.source.sound();
     const phrase = sound.phrase;
     const move = sound.move;
     // Each cell's beat time: the move's build and its way back, lit.
@@ -752,6 +831,67 @@ export class AutoDjPanel {
     });
   }
 
+  /** The sidebar: upcoming songs that match, with their buttons. */
+  private showMatches(status: AutoDjStatus, on: boolean) {
+    const f = this.fields;
+    if (!f.matches) return;
+    const matches = this.source.matches();
+    const bpm = status.playing?.bpm;
+    f.matchesHint.textContent = !on
+      ? t(key('matches-off'))
+      : !status.playing
+        ? ''
+        : bpm === undefined
+          ? t(key('analysing'))
+          : matches.length
+            ? t(key(matches[0].fromPlaylist ? 'matches-playlist' : 'matches-hint'), {
+                bpm: String(Math.round(bpm)),
+              })
+            : t(key('matches-none'), { bpm: String(Math.round(bpm)) });
+    // Rebuilt only when what it shows changes (the buttons stay put).
+    const shown = JSON.stringify([on, matches]);
+    if (shown === this.matchesShown) return;
+    this.matchesShown = shown;
+    f.matches.replaceChildren(
+      ...matches.map((match) => this.matchRow(match, on)),
+    );
+  }
+
+  private matchRow(match: AutoDjMatch, on: boolean) {
+    const row = el('li', 'match');
+    const text = el('div', 'match-text');
+    const tempo = `${Math.round(match.bpm ?? 0)} BPM (${
+      match.gap < 0.005 ? '=' : `±${(match.gap * 100).toFixed(0)}%`
+    })`;
+    const meta = el('div', 'meta', tempo);
+    if (match.camelot) {
+      meta.append(' · ');
+      const keyText = el('span', match.keyFits ? 'fits' : 'clash', match.camelot);
+      keyText.title = t(key(match.keyFits ? 'key-fits' : 'key-clash'));
+      meta.append(keyText);
+    }
+    text.append(el('div', 'match-title', match.title ?? match.videoId), meta);
+    const buttons = el('div', 'match-buttons');
+    const next = el('button', 'action', t(key(match.next ? 'is-next' : 'play-next')));
+    next.type = 'button';
+    next.title = t(key('play-next-hint'));
+    next.disabled = !on || match.next;
+    next.addEventListener('click', () =>
+      this.source.act({ type: 'play-next', videoId: match.videoId }),
+    );
+    const back = el('button', 'action back', '↩');
+    back.type = 'button';
+    back.title = t(key('back-with-hint'));
+    back.setAttribute('aria-label', t(key('back-with-hint')));
+    back.disabled = !on || !match.canBack;
+    back.addEventListener('click', () =>
+      this.source.act({ type: 'back-with', videoId: match.videoId }),
+    );
+    buttons.append(next, back);
+    row.append(text, buttons);
+    return row;
+  }
+
   /** The incoming music's spectrum, and Auto DJ's curve over it. */
   private drawSpectrum() {
     const canvas = this.fields.canvas as HTMLCanvasElement | undefined;
@@ -763,12 +903,10 @@ export class AutoDjPanel {
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
       canvas.height = height;
-      this.frequencies = undefined;
     }
     const draw = canvas.getContext('2d');
     if (!draw) return;
     draw.clearRect(0, 0, width, height);
-    const hzAt = (x: number) => LOW_HZ * ((HIGH_HZ / LOW_HZ) ** (x / width));
 
     // Grid: 100 Hz, 1 kHz, 10 kHz, and the 0 dB line of the curve.
     draw.strokeStyle = 'rgba(255, 255, 255, 0.08)';
@@ -794,24 +932,19 @@ export class AutoDjPanel {
     draw.stroke();
     draw.setLineDash([]);
 
-    const analyser = this.sound.analyser;
-    if (analyser) {
-      const bins = analyser.frequencyBinCount;
-      if (this.spectrum?.length !== bins) {
-        this.spectrum = new Float32Array(new ArrayBuffer(bins * 4));
-      }
-      analyser.getFloatFrequencyData(this.spectrum);
-      const hzPerBin = analyser.context.sampleRate / 2 / bins;
+    // The music, then Auto DJ's curve (both at SPECTRUM_HZ, spread evenly).
+    const points = SPECTRUM_HZ.length;
+    const xAt = (i: number) => (i / (points - 1)) * width;
+    const spectrum = this.source.spectrum();
+    if (spectrum) {
       draw.beginPath();
       draw.moveTo(0, height);
-      for (let x = 0; x <= width; x += 2 * ratio) {
-        const bin = Math.min(bins - 1, Math.max(1, Math.round(hzAt(x) / hzPerBin)));
-        const level = this.spectrum[bin];
+      for (let i = 0; i < points; i++) {
         const share = Math.min(
           1,
-          Math.max(0, (level - FLOOR_DB) / (TOP_DB - FLOOR_DB)),
+          Math.max(0, (spectrum[i] - FLOOR_DB) / (TOP_DB - FLOOR_DB)),
         );
-        draw.lineTo(x, height - (share * height));
+        draw.lineTo(xAt(i), height - (share * height));
       }
       draw.lineTo(width, height);
       draw.closePath();
@@ -822,22 +955,13 @@ export class AutoDjPanel {
       draw.fill();
     }
 
-    // Auto DJ's EQ and filters, as one curve.
-    const points = Math.max(2, Math.ceil(width / (2 * ratio)));
-    if (this.frequencies?.length !== points) {
-      this.frequencies = new Float32Array(new ArrayBuffer(points * 4));
-      for (let i = 0; i < points; i++) {
-        this.frequencies[i] = hzAt((i / (points - 1)) * width);
-      }
-    }
-    const curve = this.sound.response(this.frequencies);
+    const curve = this.source.curve();
     draw.beginPath();
     for (let i = 0; i < points; i++) {
-      const x = (i / (points - 1)) * width;
       const value = Math.max(-CURVE_DB, Math.min(CURVE_DB, curve[i]));
       const y = (height / 2) - ((value / CURVE_DB) * (height / 2));
-      if (i === 0) draw.moveTo(x, y);
-      else draw.lineTo(x, y);
+      if (i === 0) draw.moveTo(xAt(i), y);
+      else draw.lineTo(xAt(i), y);
     }
     draw.strokeStyle = '#3ddc84';
     draw.lineWidth = 2 * ratio;
@@ -877,6 +1001,10 @@ const styles = `
     resize: both;
   }
   .window.mini { height: auto; min-height: 0; resize: none; }
+  :host(.own-window) { inset: 0; }
+  :host(.own-window) .window { border: none; border-radius: 0; box-shadow: none; resize: none; }
+  :host(.own-window) .titlebar { cursor: default; }
+  :host(.own-window) .footer { display: none; }
   .titlebar {
     flex: none;
     display: flex;
@@ -908,16 +1036,37 @@ const styles = `
   }
   .icon:hover, .icon:focus-visible { background: rgba(255, 255, 255, 0.1); color: var(--text); outline: none; }
   .close:hover { background: #c62828; color: #fff; }
+  .window { container-type: inline-size; }
   .body {
     flex: 1;
     min-height: 0;
     display: flex;
-    flex-direction: column;
     gap: 10px;
     padding: 12px;
+  }
+  .main-col, .side {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
     overflow-y: auto;
     overscroll-behavior: contain;
   }
+  .main-col { flex: 1; min-width: 0; }
+  .side { flex: 0 0 260px; }
+  /* Narrow: one column, the sidebar under the rest. */
+  @container (max-width: 620px) {
+    .body { flex-direction: column; overflow-y: auto; }
+    .main-col, .side { flex: none; overflow: visible; }
+  }
+  .matches { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; }
+  .match { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.05); }
+  .match-text { flex: 1; min-width: 0; }
+  .match-title { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .match-buttons { flex: none; display: flex; gap: 4px; }
+  .action.back { padding: 4px 8px; }
+  .fits { color: var(--live); }
+  .clash { color: var(--move); }
   .off-note { display: none; font-size: 13px; color: var(--muted); padding: 0 2px; }
   .is-off .off-note { display: block; }
   .card {
@@ -994,6 +1143,7 @@ const styles = `
   .move-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
   .move-toggle, .eq-toggle { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; min-width: 0; }
   .move-toggle span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .back-toggle { margin-top: 8px; }
   .move-toggle input, .eq-toggle input { accent-color: var(--live); margin: 0; }
   .cue {
     flex: none;

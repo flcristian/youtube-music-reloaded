@@ -989,7 +989,20 @@
           "balance": "Balanced {{title}}: bass {{bass}}, treble {{treble}}",
           "move": "{{move}} into the phrase at {{time}} ({{direction}}): {{build}} in, {{back}} out, {{depth}}",
           "called-off": "{{move}} called off (song paused, moved or changed)",
-          "mix-now": "Mixing into the next song now (asked)"
+          "mix-now": "Mixing into the next song now (asked)",
+          "back-planned": "Back and forth: {{title}} until {{cut}}, then {{next}}, then back to {{title}} from {{time}}",
+          "back-queued": "Queued {{title}} again, from {{time}}",
+          "back-off": "Not going back to {{title}} after all",
+          "back-skip": "Not going back to {{title}}: {{reason}}",
+          "back-why": {
+            "used": "already went back with one of these",
+            "tempo": "nothing coming up near {{bpm}} BPM",
+            "no-part": "no strong part of it left that didn't play yet",
+            "late": "too close to its mix out"
+          },
+          "back-bring": "Brought {{title}} up next ({{bpm}} BPM, to go back and forth)",
+          "chosen": "You picked {{title}} next",
+          "cleared": "Cleared the queue ({{count}} songs)"
         },
         "expand": "Expand",
         "minimize": "Minimize",
@@ -1036,7 +1049,25 @@
           "up": "↑ into a bigger part",
           "down": "↓ into a calmer part",
           "same": "→ more of the same"
-        }
+        },
+        "back-and-forth": "Go back to the song before",
+        "back-and-forth-hint": "When the next song mixes beat-matched with the playing one, now and then play a later part of the playing one after it (A → B → A)",
+        "pop-out": "Pop out into its own window",
+        "matches-title": "Matching songs",
+        "matches-hint": "In your queue, near {{bpm}} BPM. Next: mix into it after this song. ↩: this song, then it, then back to this one.",
+        "matches-none": "Nothing in your queue or the playlist near {{bpm}} BPM yet",
+        "matches-off": "Turn Auto DJ on to mix into these",
+        "play-next": "Next",
+        "is-next": "Next ✓",
+        "play-next-hint": "Mix into it after this song",
+        "back-with-hint": "Back and forth: a stretch of this song, then it, then back to this one",
+        "key-fits": "Its key fits this song's",
+        "key-clash": "Its key clashes with this song's",
+        "clear-queue": "Clear queue",
+        "clear-queue-hint": "Take every song after this one out of the queue",
+        "queue-only": "Only my queue (no autoplay songs)",
+        "queue-only-hint": "Auto DJ mixes only the songs you queued: autoplay's suggestions aren't picked, added or mixed into",
+        "matches-playlist": "Nothing in your queue matches: from the playlist playing, near {{bpm}} BPM. Next: mix into it after this song. ↩: this song, then it, then back to this one."
       },
       "panel": {
         "on": "On",

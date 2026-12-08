@@ -86,6 +86,10 @@ export interface SoundSettings {
   autoDjAmount: number;
   /** Whether it balances the low / high end per song. */
   autoDjEq: boolean;
+  /** Now and then go back to the song before, beat-matched (A → B → A). */
+  autoDjBackAndForth: boolean;
+  /** Only the queued songs (not autoplay's suggestions). */
+  autoDjQueueOnly: boolean;
 }
 
 /** Saved settings' shape (older ones had one sound, at the top level). */
@@ -114,6 +118,8 @@ export const DEFAULT_SOUND: SoundSettings = {
   autoDjKnown: [...AUTO_DJ_MOVES],
   autoDjAmount: 0.45,
   autoDjEq: true,
+  autoDjBackAndForth: true,
+  autoDjQueueOnly: false,
 };
 
 /** Whether it changes nothing (so it's left out of the sound entirely). */
@@ -154,6 +160,10 @@ const loadSound = (saved: unknown): Sound => {
  */
 export const loadSettings = (saved: unknown): SoundSettings => {
   const settings = (saved ?? {}) as Record<string, unknown>;
+  // The moves there were when saved: newer ones start on.
+  const known: unknown[] = Array.isArray(settings.autoDjKnown)
+    ? settings.autoDjKnown
+    : FIRST_MOVES;
   const current = settings.version === SETTINGS_VERSION;
   return {
     on: settings.on !== false,
@@ -169,16 +179,14 @@ export const loadSettings = (saved: unknown): SoundSettings => {
       ? AUTO_DJ_MOVES.filter(
           (move) =>
             (settings.autoDjMoves as unknown[]).includes(move) ||
-            !(
-              (Array.isArray(settings.autoDjKnown)
-                ? settings.autoDjKnown
-                : FIRST_MOVES) as unknown[]
-            ).includes(move),
+            !known.includes(move),
         )
       : [...AUTO_DJ_MOVES],
     autoDjKnown: [...AUTO_DJ_MOVES],
     autoDjAmount: Math.min(1, Math.max(0, number(settings.autoDjAmount, 0.45))),
     autoDjEq: settings.autoDjEq !== false,
+    autoDjBackAndForth: settings.autoDjBackAndForth !== false,
+    autoDjQueueOnly: settings.autoDjQueueOnly === true,
   };
 };
 
