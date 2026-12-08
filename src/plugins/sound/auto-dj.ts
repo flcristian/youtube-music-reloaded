@@ -5,9 +5,11 @@
  *   it plays, and a song light on bass (or dull, or harsh) is corrected
  *   towards a typical club mix;
  * - now and then, going into a new phrase, a DJ move (filters, a bass cut,
- *   an echo throw, a reverb wash), shaped by the music: a big change at the
- *   phrase start gets a longer, deeper build and a punchy return; a small
- *   one a short, light move that eases back.
+ *   echo, reverb, a beat roll, a gate, a flanger, a noise riser, a beat
+ *   of silence) or a combo of several, shaped by the
+ *   music: a big change at the phrase start gets a longer, deeper build, a
+ *   punchy return and the big combos; a small one a short, light move that
+ *   eases back.
  * It sits on the master bus before the sound panel's own sound, and ends
  * in a limiter (its boosts never clip).
  */
@@ -22,14 +24,17 @@ import {
   onMasterBus,
   setMasterInsert,
 } from '@/plugins/utils/renderer/master-bus';
+import { BLOCK_SECONDS, loudnessCache } from '@/plugins/waveform-seekbar/loudness';
 import {
   BAR,
+  FPS,
   marksBetween,
   PHRASE,
   type Tempo,
   tempoCache,
 } from '@/plugins/waveform-seekbar/tempo';
 
+import { loadRollWorklet, ROLL_PROCESSOR, type RollSegment } from './roll-worklet';
 import { AUTO_DJ_MOVES, type Move, type SoundSettings } from './settings';
 
 import type { MusicPlayer } from '@/types/music-player';
@@ -94,94 +99,213 @@ const ENGAGE = 1;
 /** The reverb: a made-up room this long (s). */
 const REVERB_SECONDS = 2.8;
 
-type Kind = 'highPass' | 'lowPass' | 'kill' | 'echo' | 'reverb';
+/** What a move's layers do. */
+export type Effect =
+  | 'highPass'
+  | 'lowPass'
+  | 'kill'
+  | 'echo'
+  | 'reverb'
+  | 'flanger'
+  | 'riser'
+  | 'steam'
+  | 'gate'
+  | 'roll'
+  | 'mute';
 
 /**
- * Each move: what it moves, how far (light to deep: Hz for the filters, dB
- * for the bass cut, send level for echo / reverb), the builds it may take
- * into the phrase start (beats), how long it takes back after it (beats:
- * punchy on a big change, smooth on a small one), how long the echo /
- * reverb rings on (beats), and how often it's picked.
+ * One layer of a move: what it does, how far (light to deep: Hz for the
+ * filters, dB for the bass cut, a level for the sends, the gate's floor, the
+ * roll's first slice in beats), over which beats before the phrase start
+ * (`span`: its last beats only, `stopBefore`: it's done this many beats
+ * early) and how long it rings on after (beats).
  */
-interface MoveShape {
-  kind: Kind;
+interface Layer {
+  effect: Effect;
   light: number;
   deep: number;
+  span?: number;
+  stopBefore?: number;
+  ring?: number;
+  /** The bass cut: fading out over the whole build (not its first beat). */
+  slow?: boolean;
+}
+
+/**
+ * Where the music goes at a phrase start: into a bigger part (a chorus, a
+ * drop), a calmer one (a breakdown, a verse), or more of the same.
+ */
+export type Direction = 'up' | 'down' | 'same';
+
+/**
+ * Each move: its layers, the builds it may take into the phrase start
+ * (beats), how long it takes back after it (beats: punchy on a big change,
+ * smooth on a small one), how often it's picked, the phrase starts it fits,
+ * and whether it's only for a big rise (a build to nothing sounds wrong).
+ */
+interface Recipe {
+  layers: Layer[];
   builds: number[];
   punchy: number;
   smooth: number;
-  ring?: number;
   weight: number;
+  fits: Direction[];
+  big?: boolean;
 }
 
-const SHAPES: Record<Move, MoveShape> = {
-  'low-pass-dip': {
-    kind: 'lowPass',
-    light: 1400,
-    deep: 450,
+const single = (
+  layer: Layer,
+  rest: Omit<Recipe, 'layers'>,
+): Recipe => ({ layers: [layer], ...rest });
+
+const RECIPES: Record<Move, Recipe> = {
+  'low-pass-dip': single(
+    { effect: 'lowPass', light: 1400, deep: 450 },
+    { builds: [4, 8, 8, 16], punchy: 2, smooth: 8, weight: 2, fits: ['same', 'down'] },
+  ),
+  'low-pass-sweep': single(
+    { effect: 'lowPass', light: 900, deep: 250 },
+    { builds: [8, 16, 16, 32], punchy: 4, smooth: 16, weight: 2, fits: ['down'] },
+  ),
+  'high-pass-build': single(
+    { effect: 'highPass', light: 300, deep: 1100 },
+    { builds: [8, 16, 16, 32], punchy: 0.5, smooth: 8, weight: 1, fits: ['up'] },
+  ),
+  'bass-cut': single(
+    { effect: 'kill', light: -14, deep: -28 },
+    { builds: [2, 4, 4, 8], punchy: 0.1, smooth: 2, weight: 1, fits: ['up'] },
+  ),
+  'echo-throw': single(
+    { effect: 'echo', light: 0.45, deep: 0.85, ring: 8 },
+    { builds: [1, 2, 2, 4], punchy: 0.1, smooth: 1, weight: 1, fits: ['same', 'down'] },
+  ),
+  'reverb-wash': single(
+    { effect: 'reverb', light: 0.3, deep: 0.75, ring: 4 },
+    { builds: [4, 8, 8, 16], punchy: 0.1, smooth: 2, weight: 1, fits: ['down'] },
+  ),
+  'beat-roll': single(
+    { effect: 'roll', light: 1, deep: 0.5 },
+    { builds: [2, 4, 4, 8], punchy: 0.1, smooth: 0.1, weight: 1, fits: ['up'] },
+  ),
+  'trance-gate': single(
+    { effect: 'gate', light: 0.45, deep: 0.05 },
+    { builds: [4, 8, 8, 16], punchy: 0.1, smooth: 0.5, weight: 1, fits: ['up'] },
+  ),
+  'flanger': single(
+    { effect: 'flanger', light: 0.35, deep: 0.7 },
+    { builds: [8, 16, 16, 32], punchy: 2, smooth: 8, weight: 1, fits: ['same'] },
+  ),
+  'noise-riser': single(
+    { effect: 'riser', light: 0.05, deep: 0.12 },
+    { builds: [8, 16, 16, 32], punchy: 0.1, smooth: 0.25, weight: 1, fits: ['up'] },
+  ),
+  // The pressure builds: the bass drains away and the top closes a little
+  // while a hiss of steam (and a quiet riser) rises, then the drop slams
+  // back in, bass and all.
+  'big-build': {
+    layers: [
+      { effect: 'kill', light: -12, deep: -24, slow: true },
+      { effect: 'steam', light: 0.12, deep: 0.22 },
+      { effect: 'lowPass', light: 5000, deep: 2500 },
+      { effect: 'riser', light: 0.025, deep: 0.05 },
+    ],
+    builds: [8, 16, 16, 32],
+    punchy: 0.25,
+    smooth: 2,
+    weight: 2,
+    fits: ['up'],
+    big: true,
+  },
+  // Into something calmer: the filter closes, one last echo rings out.
+  'breakdown': {
+    layers: [
+      { effect: 'lowPass', light: 900, deep: 300 },
+      { effect: 'echo', light: 0.5, deep: 0.85, span: 1, ring: 8 },
+    ],
     builds: [4, 8, 8, 16],
     punchy: 2,
     smooth: 8,
     weight: 2,
+    fits: ['down'],
   },
-  'low-pass-sweep': {
-    kind: 'lowPass',
-    light: 900,
-    deep: 250,
-    builds: [8, 16, 16, 32],
-    punchy: 4,
-    smooth: 16,
-    weight: 2,
-  },
-  'high-pass-build': {
-    kind: 'highPass',
-    light: 300,
-    deep: 1100,
-    builds: [8, 16, 16, 32],
+  'gate-build': {
+    layers: [
+      { effect: 'highPass', light: 250, deep: 800 },
+      { effect: 'gate', light: 0.4, deep: 0.05, span: 8 },
+    ],
+    builds: [8, 16, 16],
     punchy: 0.5,
-    smooth: 8,
+    smooth: 4,
     weight: 1,
+    fits: ['up'],
   },
-  'bass-cut': {
-    kind: 'kill',
-    light: -14,
-    deep: -28,
-    builds: [2, 4, 4, 8],
+  // An echo thrown, the music gone for its last beat (the echoes ring on
+  // alone), then back in.
+  'echo-freeze': {
+    layers: [
+      { effect: 'echo', light: 0.55, deep: 0.85, ring: 8 },
+      { effect: 'mute', light: 0, deep: 0, span: 1 },
+    ],
+    builds: [1, 2, 2],
     punchy: 0.1,
-    smooth: 2,
+    smooth: 0.5,
     weight: 1,
-  },
-  'echo-throw': {
-    kind: 'echo',
-    light: 0.45,
-    deep: 0.85,
-    builds: [1, 2, 2, 4],
-    punchy: 0.1,
-    smooth: 1,
-    ring: 8,
-    weight: 1,
-  },
-  'reverb-wash': {
-    kind: 'reverb',
-    light: 0.3,
-    deep: 0.75,
-    builds: [4, 8, 8, 16],
-    punchy: 0.1,
-    smooth: 2,
-    ring: 4,
-    weight: 1,
+    fits: ['up'],
+    big: true,
   },
 };
 
-/** Where each rests: filters open, no cut, no send. */
-const REST: Record<Kind, number> = {
+/** What a move's layers do (for the view). */
+export const moveLayers = (move: Move) =>
+  RECIPES[move].layers.map((layer) => layer.effect);
+
+/** Gliding effects: where each rests (filters open, no cut, no send). */
+type Glided = 'highPass' | 'lowPass' | 'kill' | 'echo' | 'reverb' | 'flanger';
+const REST: Record<Glided, number> = {
   highPass: 30,
   lowPass: 20_000,
   kill: 0,
   echo: 0,
   reverb: 0,
+  flanger: 0,
 };
-const LOG_KINDS = new Set<Kind>(['highPass', 'lowPass']);
+const GLIDED = new Set<Effect>(Object.keys(REST) as Glided[]);
+const LOG_EFFECTS = new Set<Effect>(['highPass', 'lowPass']);
+/** The noise riser's band: from, and up to (light, deep). */
+const RISER_FROM = 400;
+const RISER_TO: [number, number] = [5000, 10_000];
+/**
+ * Steam: bright white noise (a high-pass on it, rising from / up to, Hz),
+ * like a pressure valve hissing harder.
+ */
+const STEAM_FROM = 1500;
+const STEAM_TO: [number, number] = [4000, 7000];
+/** The flanger's delay (s): around this, swept this far. */
+const FLANGER_DELAY = 0.004;
+const FLANGER_SWEEP = 0.003;
+/**
+ * The shortest gate chop / roll slice (s): faster than this flutters
+ * (sounds like a glitch, not a rhythm). Fast songs chop in longer notes.
+ */
+const MIN_CHOP = 0.14;
+
+/** The longest note (beats: 1, 1/2, 1/4) still this long or longer. */
+const chopBeats = (beat: number, smallest = 0.25) => {
+  let note = 1;
+  while (note / 2 >= smallest && (note / 2) * beat >= MIN_CHOP) note /= 2;
+  return note;
+};
+
+/**
+ * How far behind the audio being processed the speakers are (s). The
+ * player's time is what's heard (Chromium counts this delay in), so a move
+ * timed by it is scheduled this much earlier on the audio clock (about
+ * 0.2 s with Bluetooth headphones).
+ */
+const heardDelay = (context: BaseAudioContext) => {
+  const audio = context as Partial<AudioContext>;
+  return (audio.baseLatency ?? 0) + (audio.outputLatency ?? 0);
+};
 
 /** How a move goes this time, worked out from the music. */
 export interface MovePlan {
@@ -193,6 +317,7 @@ export interface MovePlan {
   depth: number;
   /** How big the change at the phrase start is (0 to 1). */
   impact: number;
+  direction: Direction;
 }
 
 /** What the sound side is doing, for the Auto DJ view. */
@@ -234,9 +359,15 @@ export const beatsText = (beats: number) => {
       count: String(Number.isInteger(count) ? count : count.toFixed(1)),
     });
   if (beats >= 4 && beats % 4 === 0) return unit('bar', beats / 4);
-  if (beats >= 1) return unit('beat', Math.round(beats * 2) / 2);
+  if (beats >= 0.5) return unit('beat', Math.round(beats * 2) / 2);
   return t('plugins.sound.auto-dj.units.instant');
 };
+
+export const directionText = (direction: Direction) =>
+  t(`plugins.sound.auto-dj.directions.${direction}`);
+
+export const effectName = (effect: Effect) =>
+  t(`plugins.sound.auto-dj.effects.${effect}`);
 
 export const depthText = (depth: number) =>
   t(
@@ -284,6 +415,16 @@ interface Nodes {
   echoDelay: DelayNode;
   echoFeedback: GainNode;
   reverbSend: GainNode;
+  flangerWet: GainNode;
+  flangerLfo: OscillatorNode;
+  riserGain: GainNode;
+  riserFilter: BiquadFilterNode;
+  steamGain: GainNode;
+  steamFilter: BiquadFilterNode;
+  gate: GainNode;
+  mute: GainNode;
+  /** The beat roll worklet, once loaded. */
+  roller?: AudioWorkletNode;
   output: GainNode;
 }
 
@@ -353,19 +494,71 @@ const sectionMean = (tempo: Tempo) => {
   return mean;
 };
 
+/** Beats compared on each side of a phrase start. */
+const SIDE = 16;
 /**
- * How big the change is at the phrase start at song time `at` (0 to 1):
- * how much the sound changes there, against the song's usual, and whether
- * the beat comes in harder after it.
+ * How much the energy must change (on a log scale: 1 is about twice the
+ * kick / onsets, or 3 dB louder) to count as going up / down.
  */
-const impactAt = (tempo: Tempo, at: number) => {
+const RISE = 0.3;
+
+export interface PhraseRead {
+  direction: Direction;
+  /** How big the change is (0 to 1; at most 0.4 when it's the same). */
+  impact: number;
+  /** The energy change measured (log scale, + up). */
+  energy: number;
+}
+
+const ratio = (after: number, before: number) =>
+  Math.log2((after + 1e-6) / (before + 1e-6));
+
+/**
+ * Where the music goes at the phrase start at song time `at`: the 4 bars
+ * after it against the 4 bars before (kick strength, how busy the beat is,
+ * and loudness when known), and how much the sound changes there.
+ */
+const readPhrase = (
+  tempo: Tempo,
+  at: number,
+  loudness?: Float32Array | null,
+): PhraseRead => {
   const index = beatIndex(tempo.beats, at - 0.05);
   const change =
     (tempo.sectionChange[index] ?? 0) / (sectionMean(tempo) || 1e-9);
-  const before = averageOf(tempo.kick, index - 8, index);
-  const after = averageOf(tempo.kick, index, index + 8);
-  const rise = Math.log2((after + 1e-6) / (before + 1e-6));
-  return clamp(((change - 0.8) / 1.6) + clamp(rise / 2, -0.3, 0.5), 0, 1);
+  const size = clamp((change - 0.8) / 1.6, 0, 1);
+  if (index < SIDE / 2 || index + (SIDE / 2) > tempo.beats.length) {
+    return { direction: 'same', impact: size * 0.4, energy: 0 };
+  }
+  const seconds = (SIDE * 60) / tempo.bpm;
+  const terms = [
+    ratio(
+      averageOf(tempo.kick, index, index + SIDE),
+      averageOf(tempo.kick, index - SIDE, index),
+    ),
+  ];
+  const frame = (time: number) => Math.round(time * FPS);
+  terms.push(
+    ratio(
+      averageOf(tempo.envelope, frame(at), frame(at + seconds)),
+      averageOf(tempo.envelope, frame(at - seconds), frame(at)),
+    ),
+  );
+  if (loudness) {
+    const block = (time: number) => Math.floor(time / BLOCK_SECONDS);
+    const before = averageOf(loudness, block(at - seconds), block(at));
+    const after = averageOf(loudness, block(at), block(at + seconds));
+    if (before > 0 && after > 0) terms.push((10 * Math.log10(after / before)) / 3);
+  }
+  const energy =
+    terms.reduce((sum, term) => sum + clamp(term, -2, 2), 0) / terms.length;
+  const direction: Direction =
+    energy > RISE ? 'up' : energy < -RISE ? 'down' : 'same';
+  const impact =
+    direction === 'same'
+      ? size * 0.4
+      : clamp(((Math.abs(energy) - RISE) / 1.2) + (size * 0.4), 0, 1);
+  return { direction, impact, energy };
 };
 
 /** A song's tempo (whichever of its versions' ids it's known under). */
@@ -395,9 +588,9 @@ const phraseStarts = (tempo: Tempo, from: number, to: number) => {
 const jitter = (amount: number) => (Math.random() * 2 - 1) * amount;
 
 /** How this move goes into this phrase start. */
-const planMove = (move: Move, tempo: Tempo, at: number): MovePlan => {
-  const shape = SHAPES[move];
-  const impact = impactAt(tempo, at);
+const planMove = (move: Move, tempo: Tempo, read: PhraseRead): MovePlan => {
+  const shape = RECIPES[move];
+  const { impact, direction } = read;
   // Long builds drag in slow songs: their longest option is left out.
   const options = tempo.bpm < 100 ? shape.builds.slice(0, -1) : shape.builds;
   const index = Math.round(
@@ -409,7 +602,7 @@ const planMove = (move: Move, tempo: Tempo, at: number): MovePlan => {
     (1 + jitter(0.2));
   // Whole beats (quarter beats when it's that quick).
   const back = raw >= 1 ? Math.round(raw) : Math.max(0.1, Math.round(raw * 4) / 4);
-  return { move, build: options[index], back, depth, impact };
+  return { move, build: options[index], back, depth, impact, direction };
 };
 
 export class AutoDjSound {
@@ -437,6 +630,8 @@ export class AutoDjSound {
   /** Seconds measured on the playing song (its correction logged once). */
   private measured = 0;
   private moves: Move[] = [...AUTO_DJ_MOVES];
+  /** The last move done (not picked twice in a row, if it can help it). */
+  private lastMove?: Move;
   private amount = 0.45;
   private eq = true;
 
@@ -530,6 +725,7 @@ export class AutoDjSound {
       hold(param, now);
       param.setTargetAtTime(value, now, ENGAGE / 4);
     }
+    nodes.roller?.port.postMessage({ clear: true });
     clearTimeout(this.removeTimer);
     // After the echoes and reverb have rung out.
     this.removeTimer = setTimeout(() => {
@@ -550,6 +746,11 @@ export class AutoDjSound {
       [nodes.lowPass.frequency, REST.lowPass],
       [nodes.echoSend.gain, REST.echo],
       [nodes.reverbSend.gain, REST.reverb],
+      [nodes.flangerWet.gain, REST.flanger],
+      [nodes.riserGain.gain, 0],
+      [nodes.steamGain.gain, 0],
+      [nodes.gate.gain, 1],
+      [nodes.mute.gain, 1],
     ];
   }
 
@@ -652,6 +853,7 @@ export class AutoDjSound {
             back: planned.back,
             depth: planned.depth,
             impact: planned.impact,
+            direction: planned.direction,
             from: planned.from,
             at: planned.at,
             end: planned.end,
@@ -718,23 +920,50 @@ export class AutoDjSound {
     return total;
   }
 
-  /** How loud the echo / reverb sends are now (0 to 1), for the view. */
-  sends() {
+  /**
+   * How much of each added sound is in now (0 to 1), for the view: echo,
+   * reverb, flanger, riser.
+   */
+  sends(): Partial<Record<Effect, number>> {
     const nodes = this.nodes;
+    if (!nodes) return {};
     return {
-      echo: nodes?.echoSend.gain.value ?? 0,
-      reverb: nodes?.reverbSend.gain.value ?? 0,
+      echo: nodes.echoSend.gain.value,
+      reverb: nodes.reverbSend.gain.value,
+      flanger: nodes.flangerWet.gain.value,
+      // Its loudest is about 0.12: shown on the same scale as the others.
+      riser: Math.min(1, nodes.riserGain.gain.value * 8),
+      steam: Math.min(1, nodes.steamGain.gain.value * 4.5),
     };
   }
 
-  /** A move it may do now, picked by weight (a cued one first). */
-  private pickMove(): Move | undefined {
+  /**
+   * A move it may do into this phrase start: one that fits where the music
+   * goes there, picked by weight (a move for big rises rarely on a smaller
+   * one, the last move done less often); a cued one first. The beat roll
+   * waits for its worklet.
+   */
+  private pickMove(read: PhraseRead): Move | undefined {
     if (this.cued) return this.cued;
-    const moves = this.moves;
-    const total = moves.reduce((sum, move) => sum + SHAPES[move].weight, 0);
+    const ready = !!this.nodes?.roller;
+    const moves = this.moves.filter(
+      (move) =>
+        RECIPES[move].fits.includes(read.direction) &&
+        (ready ||
+          !RECIPES[move].layers.some((layer) => layer.effect === 'roll')),
+    );
+    const weight = (move: Move) => {
+      const recipe = RECIPES[move];
+      return (
+        recipe.weight *
+        (recipe.big && read.impact < 0.5 ? 0.15 : 1) *
+        (move === this.lastMove ? 0.25 : 1)
+      );
+    };
+    const total = moves.reduce((sum, move) => sum + weight(move), 0);
     let roll = Math.random() * total;
     for (const move of moves) {
-      roll -= SHAPES[move].weight;
+      roll -= weight(move);
       if (roll < 0) return move;
     }
     return undefined;
@@ -772,9 +1001,6 @@ export class AutoDjSound {
     if (!playing || !videoId) return;
     const tempo = tempoFor(videoId);
     if (!tempo) return;
-    const move = this.pickMove();
-    if (!move) return;
-    const cued = move === this.cued;
     const features = getDjFeatures();
     const part = features?.currentPart();
     const start = part?.videoId === videoId ? part.start : 0;
@@ -787,11 +1013,17 @@ export class AutoDjSound {
     // next one, with a shorter build if need be).
     let plan: MovePlan | undefined;
     let at: number | undefined;
+    let cued = false;
+    const loudness = loudnessCache.get(videoId);
     for (const mark of phraseStarts(tempo, time, time + (2 * phrase)).marks) {
-      const candidate = planMove(move, tempo, mark);
+      const read = readPhrase(tempo, mark, loudness);
+      const move = this.pickMove(read);
+      if (!move) continue;
+      cued = move === this.cued;
+      const candidate = planMove(move, tempo, read);
       if (cued) {
-        const room = Math.floor((mark - time - 1) / beat);
-        const fits = SHAPES[move].builds.filter((build) => build <= room);
+        const room = Math.floor(((mark - time - 1) / beat) * 2) / 2;
+        const fits = RECIPES[move].builds.filter((build) => build <= room);
         if (!fits.length) continue;
         candidate.build = Math.min(candidate.build, Math.max(...fits));
       } else if (mark - (candidate.build * beat) < time + 1) {
@@ -802,17 +1034,20 @@ export class AutoDjSound {
       break;
     }
     if (!plan || at === undefined) return;
-    const shape = SHAPES[move];
-    const tail = Math.max(plan.back, shape.ring ?? 0) * beat;
+    const move = plan.move;
+    const rings = RECIPES[move].layers.map((layer) => layer.ring ?? 0);
+    const tail = Math.max(plan.back, ...rings) * beat;
     if (!cued) {
       if (at < this.quietUntil) return;
       if (at - (plan.build * beat) < start + MOVE_AFTER_START) return;
       if (at + tail > end - lead - MOVE_BEFORE_END) return;
-      // Not every phrase.
+      // Not every phrase (where nothing changes, half as often).
       this.quietUntil = at + phrase;
-      if (Math.random() > this.amount) return;
+      const chance = this.amount * (plan.direction === 'same' ? 0.5 : 1);
+      if (Math.random() > chance) return;
     }
     this.cued = undefined;
+    this.lastMove = move;
     const rate = document.querySelector('video')?.playbackRate || 1;
     this.play(nodes, plan, tempo, at, time, rate);
     logAutoDj(
@@ -822,6 +1057,7 @@ export class AutoDjSound {
         build: beatsText(plan.build),
         back: beatsText(plan.back),
         depth: depthText(plan.depth),
+        direction: directionText(plan.direction),
       }),
     );
     this.planned = {
@@ -845,37 +1081,150 @@ export class AutoDjSound {
     time: number,
     rate: number,
   ) {
-    const shape = SHAPES[plan.move];
     const beat = 60 / tempo.bpm / rate;
     const now = nodes.context.currentTime;
-    const drop = now + ((at - time) / rate);
-    const build = plan.build * beat;
-    const back = plan.back * beat;
-    const log = LOG_KINDS.has(shape.kind);
-    const rest = REST[shape.kind];
-    const to = between(shape.light, shape.deep, plan.depth, log);
-    const param = {
-      highPass: nodes.highPass.frequency,
-      lowPass: nodes.lowPass.frequency,
-      kill: nodes.kill.gain,
-      echo: nodes.echoSend.gain,
-      reverb: nodes.reverbSend.gain,
-    }[shape.kind];
-    hold(param, now);
-    if (shape.kind === 'echo') {
-      // Dotted eighths at dance tempos, eighths when slower; a big moment
-      // echoes on longer.
-      const time = (tempo.bpm >= 110 ? 0.75 : 0.5) * beat;
-      hold(nodes.echoDelay.delayTime, now);
-      nodes.echoDelay.delayTime.setValueAtTime(time, now);
-      hold(nodes.echoFeedback.gain, now);
-      nodes.echoFeedback.gain.setValueAtTime(0.35 + (0.25 * plan.impact), now);
+    const drop = now + ((at - time) / rate) - heardDelay(nodes.context);
+    const segments: RollSegment[] = [];
+    for (const layer of RECIPES[plan.move].layers) {
+      const spanBeats = Math.min(layer.span ?? plan.build, plan.build);
+      const start = Math.max(now + 0.01, drop - (spanBeats * beat));
+      const end = drop - ((layer.stopBefore ?? 0) * beat);
+      if (end <= start) continue;
+      const log = LOG_EFFECTS.has(layer.effect);
+      const to = between(layer.light, layer.deep, plan.depth, log);
+      const back = plan.back * beat;
+      if (GLIDED.has(layer.effect)) {
+        const effect = layer.effect as Glided;
+        const rest = REST[effect];
+        const param = {
+          highPass: nodes.highPass.frequency,
+          lowPass: nodes.lowPass.frequency,
+          kill: nodes.kill.gain,
+          echo: nodes.echoSend.gain,
+          reverb: nodes.reverbSend.gain,
+          flanger: nodes.flangerWet.gain,
+        }[effect];
+        hold(param, now);
+        if (effect === 'echo') {
+          // Dotted eighths at dance tempos, eighths when slower; a big
+          // moment echoes on longer.
+          const delay = (tempo.bpm >= 110 ? 0.75 : 0.5) * beat;
+          hold(nodes.echoDelay.delayTime, now);
+          nodes.echoDelay.delayTime.setValueAtTime(delay, now);
+          hold(nodes.echoFeedback.gain, now);
+          nodes.echoFeedback.gain.setValueAtTime(
+            0.35 + (0.25 * plan.impact),
+            now,
+          );
+        }
+        if (effect === 'flanger') {
+          // One sweep every 2 bars.
+          nodes.flangerLfo.frequency.setValueAtTime(1 / (8 * beat), now);
+        }
+        // The bass cut fades out over its first beat, then waits.
+        const fade =
+          effect === 'kill' && !layer.slow
+            ? Math.min(end - start, beat)
+            : end - start;
+        glide(param, rest, to, start, fade, log);
+        // Just after the first glide (glides can't overlap).
+        glide(param, to, rest, end + 0.002, back, log);
+        continue;
+      }
+      switch (layer.effect) {
+        case 'riser': {
+          // Noise rising in pitch and level, cut at the phrase start.
+          const gain = nodes.riserGain.gain;
+          const band = nodes.riserFilter.frequency;
+          hold(gain, now);
+          hold(band, now);
+          const top = between(RISER_TO[0], RISER_TO[1], plan.depth, true);
+          glide(band, RISER_FROM, top, start, end - start, true);
+          const values = new Float32Array(CURVE_POINTS);
+          for (let i = 0; i < CURVE_POINTS; i++) {
+            values[i] = to * ((i / (CURVE_POINTS - 1)) ** 2);
+          }
+          gain.setValueCurveAtTime(values, start, end - start);
+          glide(gain, to, 0, end + 0.002, Math.min(back, 0.08), false);
+          break;
+        }
+        case 'steam': {
+          // Hiss getting louder and brighter, cut at the phrase start (its
+          // reverb tail rings on a moment).
+          const gain = nodes.steamGain.gain;
+          const cutoff = nodes.steamFilter.frequency;
+          hold(gain, now);
+          hold(cutoff, now);
+          const top = between(STEAM_TO[0], STEAM_TO[1], plan.depth, true);
+          glide(cutoff, STEAM_FROM, top, start, end - start, true);
+          const values = new Float32Array(CURVE_POINTS);
+          for (let i = 0; i < CURVE_POINTS; i++) {
+            values[i] = to * ((i / (CURVE_POINTS - 1)) ** 1.5);
+          }
+          gain.setValueCurveAtTime(values, start, end - start);
+          glide(gain, to, 0, end + 0.002, 0.05, false);
+          break;
+        }
+        case 'gate': {
+          // Chopped in its shortest note for the tempo (sixteenths when
+          // slow, eighths or beats when fast), twice that for its first
+          // half; the floor is how far each chop goes down. Each edge is
+          // ~6 ms (no clicks).
+          const gain = nodes.gate.gain;
+          hold(gain, now);
+          const seconds = end - start;
+          const fine = chopBeats(beat) * beat;
+          const points = Math.max(16, Math.round(seconds * 500));
+          const values = new Float32Array(points);
+          const edge = 0.006;
+          for (let i = 0; i < points; i++) {
+            const time = (i / (points - 1)) * seconds;
+            const step = time < seconds / 2 ? fine * 2 : fine;
+            const into = time % step;
+            const open = step * 0.6;
+            const level =
+              into < edge
+                ? into / edge
+                : into < open
+                  ? 1
+                  : into < open + edge
+                    ? 1 - ((into - open) / edge)
+                    : 0;
+            values[i] = to + ((1 - to) * level);
+          }
+          gain.setValueCurveAtTime(values, start, seconds);
+          gain.setValueAtTime(1, end + 0.002);
+          break;
+        }
+        case 'mute': {
+          const gain = nodes.mute.gain;
+          hold(gain, now);
+          gain.setValueAtTime(1, start);
+          gain.linearRampToValueAtTime(0, start + 0.012);
+          gain.setValueAtTime(0, Math.max(start + 0.013, end - 0.004));
+          gain.linearRampToValueAtTime(1, end + 0.004);
+          break;
+        }
+        case 'roll': {
+          // Halves: the first half of it in slices of `to` beats, the next
+          // quarter in half that… down to the shortest slice for the tempo.
+          const shortest = chopBeats(beat) * beat;
+          let from = start;
+          let length = Math.max(shortest, to * beat);
+          let left = end - start;
+          while (left > 0.001) {
+            const last = length <= shortest + 1e-6;
+            const piece = last ? left : Math.max(length, left / 2);
+            segments.push({ kind: 'roll', start: from, end: from + piece, length });
+            from += piece;
+            left -= piece;
+            length = Math.max(shortest, length / 2);
+          }
+          break;
+        }
+      }
     }
-    // The bass cut fades out over its first beat, then waits for the drop.
-    const fade = shape.kind === 'kill' ? Math.min(build, beat) : build;
-    glide(param, rest, to, drop - build, fade, log);
-    // Just after the first glide (glides can't overlap).
-    glide(param, to, rest, drop + 0.002, back, log);
+    if (segments.length) nodes.roller?.port.postMessage({ segments });
   }
 
   /** Back to neutral now (the song was paused, sought or changed). */
@@ -889,6 +1238,7 @@ export class AutoDjSound {
       hold(param, now);
       param.setTargetAtTime(value, now, RELEASE / 3);
     }
+    nodes.roller?.port.postMessage({ clear: true });
   }
 
   private build(context: BaseAudioContext): Nodes {
@@ -917,7 +1267,11 @@ export class AutoDjSound {
     const lowPass = filter('lowpass', REST.lowPass, FILTER_Q);
     const sum = gain(1);
     input.connect(bass).connect(treble).connect(kill).connect(highPass);
-    highPass.connect(lowPass).connect(sum);
+    // The gate and the silence act on the music itself: the echo, reverb
+    // (sent before them) ring on through.
+    const gate = gain(1);
+    const mute = gain(1);
+    highPass.connect(lowPass).connect(gate).connect(mute).connect(sum);
 
     // Echo: a send into a delay that feeds back through a band-pass, so the
     // repeats thin out as they fade.
@@ -946,6 +1300,41 @@ export class AutoDjSound {
     const reverbLow = filter('highpass', 200);
     lowPass.connect(reverbSend).connect(convolver).connect(reverbLow).connect(sum);
 
+    // Flanger: the music mixed with a copy delayed a few ms, the delay
+    // swept slowly (its comb sweeps up and down), fed back a little.
+    const flangerDelay = context.createDelay(0.05);
+    flangerDelay.delayTime.value = FLANGER_DELAY;
+    const flangerLfo = context.createOscillator();
+    flangerLfo.frequency.value = 0.25;
+    const flangerDepth = gain(FLANGER_SWEEP);
+    flangerLfo.connect(flangerDepth).connect(flangerDelay.delayTime);
+    flangerLfo.start();
+    const flangerFeedback = gain(0.5);
+    const flangerWet = gain(0);
+    mute.connect(flangerDelay);
+    flangerDelay.connect(flangerFeedback).connect(flangerDelay);
+    flangerDelay.connect(flangerWet).connect(sum);
+
+    // Noise riser: white noise through a band-pass that's swept up.
+    const noise = context.createBuffer(2, context.sampleRate * 2, context.sampleRate);
+    for (let channel = 0; channel < 2; channel++) {
+      const data = noise.getChannelData(channel);
+      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    }
+    const noiseSource = context.createBufferSource();
+    noiseSource.buffer = noise;
+    noiseSource.loop = true;
+    noiseSource.start();
+    const riserFilter = filter('bandpass', RISER_FROM, 1.2);
+    const riserGain = gain(0);
+    noiseSource.connect(riserFilter).connect(riserGain).connect(sum);
+    riserGain.connect(convolver);
+    // Steam: the same noise, its lows and mids cut.
+    const steamFilter = filter('highpass', STEAM_FROM, 0.7);
+    const steamGain = gain(0);
+    noiseSource.connect(steamFilter).connect(steamGain).connect(sum);
+    steamGain.connect(convolver);
+
     // A limiter last: the boosts and sends never clip.
     const limiter = context.createDynamicsCompressor();
     limiter.threshold.value = LIMIT_THRESHOLD;
@@ -958,7 +1347,7 @@ export class AutoDjSound {
       10 ** ((0.6 * (LIMIT_THRESHOLD - (LIMIT_THRESHOLD / LIMIT_RATIO))) / 20),
     );
     sum.connect(limiter).connect(output);
-    return {
+    const nodes: Nodes = {
       context,
       analyser,
       input,
@@ -971,7 +1360,29 @@ export class AutoDjSound {
       echoDelay,
       echoFeedback,
       reverbSend,
+      flangerWet,
+      flangerLfo,
+      riserGain,
+      riserFilter,
+      steamGain,
+      steamFilter,
+      gate,
+      mute,
       output,
     };
+    // The roll goes in between the EQ and the moves' filters
+    // (so a filter sweep sweeps a roll too), once it's loaded.
+    loadRollWorklet(context)
+      .then(() => {
+        if (this.nodes !== nodes) return;
+        const roller = new AudioWorkletNode(context, ROLL_PROCESSOR, {
+          outputChannelCount: [2],
+        });
+        treble.disconnect(kill);
+        treble.connect(roller).connect(kill);
+        nodes.roller = roller;
+      })
+      .catch(() => {});
+    return nodes;
   }
 }

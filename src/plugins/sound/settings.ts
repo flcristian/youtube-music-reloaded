@@ -26,16 +26,40 @@ export interface Sound {
   filter: number;
 }
 
-/** Auto DJ's moves, going into a new phrase. */
-export const AUTO_DJ_MOVES = [
+/** Auto DJ's single moves, going into a new phrase. */
+export const AUTO_DJ_SINGLE_MOVES = [
   'low-pass-dip',
   'low-pass-sweep',
   'high-pass-build',
   'bass-cut',
   'echo-throw',
   'reverb-wash',
+  'beat-roll',
+  'trance-gate',
+  'flanger',
+  'noise-riser',
 ] as const;
-export type Move = (typeof AUTO_DJ_MOVES)[number];
+/** …and its combos (several at once). */
+export const AUTO_DJ_COMBOS = [
+  'big-build',
+  'breakdown',
+  'gate-build',
+  'echo-freeze',
+] as const;
+export const AUTO_DJ_MOVES = [...AUTO_DJ_SINGLE_MOVES, ...AUTO_DJ_COMBOS];
+export type Move =
+  | (typeof AUTO_DJ_SINGLE_MOVES)[number]
+  | (typeof AUTO_DJ_COMBOS)[number];
+
+/** The moves there were before the list was saved with `autoDjKnown`. */
+const FIRST_MOVES: Move[] = [
+  'low-pass-dip',
+  'low-pass-sweep',
+  'high-pass-build',
+  'bass-cut',
+  'echo-throw',
+  'reverb-wash',
+];
 
 /** The two sounds, side by side; one of them is heard. */
 export type Side = 'a' | 'b';
@@ -58,6 +82,8 @@ export interface SoundSettings {
   autoDj: boolean;
   /** Its moves that it may do, and how often (0 to 1: share of phrases). */
   autoDjMoves: Move[];
+  /** The moves there were when it was saved (newer ones start on). */
+  autoDjKnown: Move[];
   autoDjAmount: number;
   /** Whether it balances the low / high end per song. */
   autoDjEq: boolean;
@@ -86,6 +112,7 @@ export const DEFAULT_SOUND: SoundSettings = {
   fadeSwitch: 1,
   autoDj: false,
   autoDjMoves: [...AUTO_DJ_MOVES],
+  autoDjKnown: [...AUTO_DJ_MOVES],
   autoDjAmount: 0.45,
   autoDjEq: true,
 };
@@ -140,10 +167,17 @@ export const loadSettings = (saved: unknown): SoundSettings => {
     fadeSwitch: fade(settings.fadeSwitch),
     autoDj: settings.autoDj === true,
     autoDjMoves: Array.isArray(settings.autoDjMoves)
-      ? AUTO_DJ_MOVES.filter((move) =>
-          (settings.autoDjMoves as unknown[]).includes(move),
+      ? AUTO_DJ_MOVES.filter(
+          (move) =>
+            (settings.autoDjMoves as unknown[]).includes(move) ||
+            !(
+              (Array.isArray(settings.autoDjKnown)
+                ? settings.autoDjKnown
+                : FIRST_MOVES) as unknown[]
+            ).includes(move),
         )
       : [...AUTO_DJ_MOVES],
+    autoDjKnown: [...AUTO_DJ_MOVES],
     autoDjAmount: Math.min(1, Math.max(0, number(settings.autoDjAmount, 0.45))),
     autoDjEq: settings.autoDjEq !== false,
   };

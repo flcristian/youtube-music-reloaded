@@ -957,7 +957,15 @@
           "low-pass-dip": "Coborâre low-pass",
           "low-pass-sweep": "Sweep low-pass",
           "echo-throw": "Aruncare ecou",
-          "reverb-wash": "Val de reverb"
+          "reverb-wash": "Val de reverb",
+          "beat-roll": "Beat roll",
+          "trance-gate": "Gate trance",
+          "flanger": "Flanger",
+          "noise-riser": "Riser de zgomot",
+          "big-build": "Build mare",
+          "breakdown": "Breakdown",
+          "gate-build": "Build cu gate",
+          "echo-freeze": "Ecou înghețat"
         },
         "log": {
           "on": "Auto DJ pornit: mixează coada",
@@ -965,7 +973,7 @@
           "pick": "Urmează: {{title}} cu {{style}}, {{seconds}} s",
           "mix-out": "Iese din {{title}} la {{time}}",
           "balance": "Echilibrat {{title}}: bas {{bass}}, înalte {{treble}}",
-          "move": "{{move}} în fraza de la {{time}}: {{build}} intrare, {{back}} ieșire, {{depth}}",
+          "move": "{{move}} în fraza de la {{time}} ({{direction}}): {{build}} intrare, {{back}} ieșire, {{depth}}",
           "called-off": "{{move}} anulat (piesa oprită, mutată sau schimbată)",
           "mix-now": "Mixează acum spre piesa următoare (cerut)"
         },
@@ -976,7 +984,6 @@
         "phrase": "Măsura {{bar}} din 8 · bătaia {{beat}} · {{bpm}} BPM",
         "phrase-unknown": "Se caută ritmul…",
         "sound": "Sunet",
-        "sends": "Ecou {{echo}} · reverb {{reverb}}",
         "eq-off": "EQ automat oprit",
         "cue": "Fă mișcarea asta la fraza următoare",
         "amount": "Cât de des",
@@ -984,7 +991,7 @@
         "moves-title": "Mișcări",
         "move-cued": "{{move}} pregătit pentru fraza următoare",
         "move-back": "{{move}}: revine",
-        "move-shape": "{{build}} intrare · {{back}} ieșire · {{depth}} · schimbare la frază: {{impact}}%",
+        "move-shape": "{{build}} intrare · {{back}} ieșire · {{depth}} · {{direction}} ({{impact}}%)",
         "units": {
           "bar": "1 măsură",
           "bars": "{{count}} măsuri",
@@ -996,6 +1003,25 @@
           "light": "ușor",
           "medium": "mediu",
           "deep": "adânc"
+        },
+        "effects": {
+          "highPass": "High-pass",
+          "lowPass": "Low-pass",
+          "kill": "Tăiere bas",
+          "echo": "Ecou",
+          "reverb": "Reverb",
+          "flanger": "Flanger",
+          "riser": "Riser",
+          "gate": "Gate",
+          "roll": "Roll",
+          "mute": "Liniște",
+          "steam": "Abur"
+        },
+        "combos-title": "Combinații",
+        "directions": {
+          "up": "↑ spre o parte mai mare",
+          "down": "↓ spre o parte mai calmă",
+          "same": "→ la fel"
         }
       },
       "panel": {

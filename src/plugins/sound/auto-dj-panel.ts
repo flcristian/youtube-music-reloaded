@@ -22,11 +22,21 @@ import {
 import {
   type AutoDjSound,
   type AutoDjSoundStatus,
+  type Effect,
   beatsText,
   depthText,
+  directionText,
+  effectName,
+  moveLayers,
   moveName,
 } from './auto-dj';
-import { AUTO_DJ_MOVES, type Move, type SoundSettings } from './settings';
+import {
+  AUTO_DJ_COMBOS,
+  AUTO_DJ_MOVES,
+  AUTO_DJ_SINGLE_MOVES,
+  type Move,
+  type SoundSettings,
+} from './settings';
 
 const key = (name: string) => `plugins.sound.auto-dj.${name}`;
 
@@ -425,7 +435,8 @@ export class AutoDjPanel {
     // Its moves: which it may do, cue one, how often; the auto EQ.
     const moves = el('section', 'card');
     const list = el('div', 'moves');
-    for (const move of AUTO_DJ_MOVES) {
+    const combos = el('div', 'moves');
+    for (const move of [...AUTO_DJ_SINGLE_MOVES, ...AUTO_DJ_COMBOS]) {
       const row = el('div', 'move-row');
       const label = el('label', 'move-toggle');
       const toggle = document.createElement('input');
@@ -447,8 +458,11 @@ export class AutoDjPanel {
         this.sound.cue(move);
         this.update();
       });
+      if ((AUTO_DJ_COMBOS as readonly Move[]).includes(move)) {
+        row.title = moveLayers(move).map(effectName).join(' + ');
+      }
       row.append(label, cue);
-      list.append(row);
+      ((AUTO_DJ_COMBOS as readonly Move[]).includes(move) ? combos : list).append(row);
       this.moveButtons.set(move, { toggle, cue });
     }
     const amount = el('label', 'amount');
@@ -471,7 +485,14 @@ export class AutoDjPanel {
     eqInput.addEventListener('change', () => this.change({ autoDjEq: eqInput.checked }));
     f.eqInput = eqInput;
     eq.append(eqInput, el('span', '', t(key('auto-eq'))));
-    moves.append(el('div', 'card-label', t(key('moves-title'))), list, amount, eq);
+    moves.append(
+      el('div', 'card-label', t(key('moves-title'))),
+      list,
+      el('div', 'sub-label', t(key('combos-title'))),
+      combos,
+      amount,
+      eq,
+    );
 
     // What it did.
     const log = el('section', 'card');
@@ -672,22 +693,24 @@ export class AutoDjPanel {
     f.move.textContent = line.text;
     f.move.classList.toggle('active', line.active);
     const move = sound.move;
+    const layers = move ? moveLayers(move.move) : [];
     f.moveShape.textContent = move
-      ? t(key('move-shape'), {
+      ? (layers.length > 1 ? `${layers.map(effectName).join(' + ')} · ` : '') +
+        t(key('move-shape'), {
           build: beatsText(move.build),
           back: beatsText(move.back),
           depth: depthText(move.depth),
+          direction: directionText(move.direction),
           impact: String(Math.round(move.impact * 100)),
         })
       : '';
-    const sends = this.sound.sends();
-    f.sends.textContent =
-      sends.echo > 0.02 || sends.reverb > 0.02
-        ? t(key('sends'), {
-            echo: `${Math.round(sends.echo * 100)}%`,
-            reverb: `${Math.round(sends.reverb * 100)}%`,
-          })
-        : '';
+    f.sends.textContent = Object.entries(this.sound.sends())
+      .filter(([, level]) => level > 0.02)
+      .map(
+        ([effect, level]) =>
+          `${effectName(effect as Effect)} ${Math.round(level * 100)}%`,
+      )
+      .join(' · ');
     f.eq.textContent = sound.eq
       ? t(key('eq'), { bass: db(sound.bass), treble: db(sound.treble) })
       : t(key('eq-off'));
@@ -966,6 +989,7 @@ const styles = `
   .sends { font-size: 12px; color: var(--move); min-height: 0; }
   .sends:empty { display: none; }
   .eq { font-size: 13px; }
+  .sub-label { font-size: 11px; color: var(--muted, rgba(255, 255, 255, 0.5)); margin: 10px 0 4px; text-transform: uppercase; letter-spacing: 0.06em; }
   .moves { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 4px 12px; }
   .move-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
   .move-toggle, .eq-toggle { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; min-width: 0; }
