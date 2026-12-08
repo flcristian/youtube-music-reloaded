@@ -318,13 +318,18 @@ async function onApiLoaded() {
   const audioSource = audioContext.createMediaElementSource(video);
   audioSource.connect(masterInput(audioContext));
 
+  // One plugin failing here mustn't keep the ones after it from starting.
   for (const [id, plugin] of Object.entries(getAllLoadedRendererPlugins())) {
     if (typeof plugin.renderer !== 'function') {
-      await plugin.renderer?.onPlayerApiReady?.call(
-        plugin.renderer,
-        api!,
-        createContext(id),
-      );
+      try {
+        await plugin.renderer?.onPlayerApiReady?.call(
+          plugin.renderer,
+          api!,
+          createContext(id),
+        );
+      } catch (error) {
+        console.error(`[${id}] onPlayerApiReady failed:`, error);
+      }
     }
   }
 

@@ -107,21 +107,21 @@ export const flatSound = (): Sound => ({
 });
 
 export const DEFAULT_SOUND: SoundSettings = {
-  on: true,
+  on: false,
   engaged: true,
   live: 'a',
   a: flatSound(),
   b: flatSound(),
-  fadeIn: 1,
-  fadeOut: 1,
-  fadeSwitch: 1,
-  autoDj: false,
+  fadeIn: 4,
+  fadeOut: 3,
+  fadeSwitch: 2.5,
+  autoDj: true,
   autoDjMoves: [...AUTO_DJ_MOVES],
   autoDjKnown: [...AUTO_DJ_MOVES],
-  autoDjAmount: 0.45,
+  autoDjAmount: 1,
   autoDjEq: true,
-  autoDjBackAndForth: true,
-  autoDjQueueOnly: false,
+  autoDjBackAndForth: false,
+  autoDjQueueOnly: true,
 };
 
 /** Whether it changes nothing (so it's left out of the sound entirely). */
@@ -178,15 +178,15 @@ export const loadSettings = (saved: unknown): SoundSettings => {
     : FIRST_MOVES;
   const current = settings.version === SETTINGS_VERSION;
   return {
-    on: settings.on !== false,
+    on: (settings.on ?? DEFAULT_SOUND.on) !== false,
     engaged: settings.engaged !== false,
     live: settings.live === 'b' ? 'b' : 'a',
     a: loadSound(current ? settings.a : settings),
     b: loadSound(current ? settings.b : undefined),
-    fadeIn: fade(settings.fadeIn),
-    fadeOut: fade(settings.fadeOut),
-    fadeSwitch: fade(settings.fadeSwitch),
-    autoDj: settings.autoDj === true,
+    fadeIn: fade(settings.fadeIn ?? DEFAULT_SOUND.fadeIn),
+    fadeOut: fade(settings.fadeOut ?? DEFAULT_SOUND.fadeOut),
+    fadeSwitch: fade(settings.fadeSwitch ?? DEFAULT_SOUND.fadeSwitch),
+    autoDj: (settings.autoDj ?? DEFAULT_SOUND.autoDj) === true,
     autoDjMoves: Array.isArray(settings.autoDjMoves)
       ? AUTO_DJ_MOVES.filter(
           (move) =>
@@ -195,10 +195,12 @@ export const loadSettings = (saved: unknown): SoundSettings => {
         )
       : [...AUTO_DJ_MOVES],
     autoDjKnown: [...AUTO_DJ_MOVES],
-    autoDjAmount: Math.min(1, Math.max(0, number(settings.autoDjAmount, 0.45))),
+    autoDjAmount: Math.min(1, Math.max(0, number(settings.autoDjAmount, DEFAULT_SOUND.autoDjAmount))),
     autoDjEq: settings.autoDjEq !== false,
-    autoDjBackAndForth: settings.autoDjBackAndForth !== false,
-    autoDjQueueOnly: settings.autoDjQueueOnly === true,
+    autoDjBackAndForth:
+      (settings.autoDjBackAndForth ?? DEFAULT_SOUND.autoDjBackAndForth) !== false,
+    autoDjQueueOnly:
+      (settings.autoDjQueueOnly ?? DEFAULT_SOUND.autoDjQueueOnly) === true,
     autoDjPlaylist: playlistOf(settings.autoDjPlaylist),
   };
 };

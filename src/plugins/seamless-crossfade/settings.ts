@@ -111,24 +111,24 @@ export type SeamlessCrossfadeConfig = {
 };
 
 export const defaultConfig: SeamlessCrossfadeConfig = {
-  enabled: false,
+  enabled: true,
   autoEnabled: true,
-  autoDuration: 5,
+  autoDuration: 10,
   manualEnabled: true,
   manualDuration: 5,
-  curve: 'equal-power',
-  outroSteepness: 5,
+  curve: 'exponential-out',
+  outroSteepness: 3.5,
   jumpDuration: 5,
-  askOnPlay: false,
-  bestPartLength: 120,
+  askOnPlay: true,
+  bestPartLength: 140,
   bestPartsSongs: 50,
   bestPartsAll: false,
   loudnessMatching: true,
   fadeInBeats: true,
   fadeBeats: 16,
   dropSync: false,
-  transitionView: true,
-  transitionStyle: 'fade',
+  transitionView: false,
+  transitionStyle: 'filter',
 };
 
 export const MIN_PART_LENGTH = 30;
