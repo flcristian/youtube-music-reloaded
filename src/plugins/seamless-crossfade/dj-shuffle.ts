@@ -141,6 +141,18 @@ export class DjShuffle {
     this.analyse(run).catch(() => {});
   }
 
+  /** Auto DJ: arrange these songs too (starting a run if none is on). */
+  include(videoIds: string[]) {
+    if (this.timer === undefined) {
+      this.start(videoIds);
+      return;
+    }
+    const before = this.songs.size;
+    for (const id of videoIds) this.songs.add(id);
+    // New songs to consider for the playing one.
+    if (this.songs.size !== before) this.arranged = undefined;
+  }
+
   stop() {
     this.run++;
     clearInterval(this.timer);

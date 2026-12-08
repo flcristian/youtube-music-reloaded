@@ -295,6 +295,15 @@ export class SoundPanel {
     else this.showState();
   }
 
+  /** Auto DJ's settings, changed from its own view (Cmd+Shift+D). */
+  patch(patch: Partial<SoundSettings>) {
+    this.change(patch);
+  }
+
+  get current() {
+    return this.settings;
+  }
+
   /** Change one side's sound. */
   private changeSound(side: Side, patch: Partial<Sound>, rerender = false) {
     this.change({ [side]: { ...this.settings[side], ...patch } }, rerender);

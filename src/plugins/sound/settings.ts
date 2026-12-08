@@ -26,6 +26,17 @@ export interface Sound {
   filter: number;
 }
 
+/** Auto DJ's moves, going into a new phrase. */
+export const AUTO_DJ_MOVES = [
+  'low-pass-dip',
+  'low-pass-sweep',
+  'high-pass-build',
+  'bass-cut',
+  'echo-throw',
+  'reverb-wash',
+] as const;
+export type Move = (typeof AUTO_DJ_MOVES)[number];
+
 /** The two sounds, side by side; one of them is heard. */
 export type Side = 'a' | 'b';
 export const SIDES: Side[] = ['a', 'b'];
@@ -43,6 +54,13 @@ export interface SoundSettings {
   fadeIn: number;
   fadeOut: number;
   fadeSwitch: number;
+  /** Auto DJ: mixes the songs, balances the sound, does DJ moves. */
+  autoDj: boolean;
+  /** Its moves that it may do, and how often (0 to 1: share of phrases). */
+  autoDjMoves: Move[];
+  autoDjAmount: number;
+  /** Whether it balances the low / high end per song. */
+  autoDjEq: boolean;
 }
 
 /** Saved settings' shape (older ones had one sound, at the top level). */
@@ -66,6 +84,10 @@ export const DEFAULT_SOUND: SoundSettings = {
   fadeIn: 1,
   fadeOut: 1,
   fadeSwitch: 1,
+  autoDj: false,
+  autoDjMoves: [...AUTO_DJ_MOVES],
+  autoDjAmount: 0.45,
+  autoDjEq: true,
 };
 
 /** Whether it changes nothing (so it's left out of the sound entirely). */
@@ -116,6 +138,14 @@ export const loadSettings = (saved: unknown): SoundSettings => {
     fadeIn: fade(settings.fadeIn),
     fadeOut: fade(settings.fadeOut),
     fadeSwitch: fade(settings.fadeSwitch),
+    autoDj: settings.autoDj === true,
+    autoDjMoves: Array.isArray(settings.autoDjMoves)
+      ? AUTO_DJ_MOVES.filter((move) =>
+          (settings.autoDjMoves as unknown[]).includes(move),
+        )
+      : [...AUTO_DJ_MOVES],
+    autoDjAmount: Math.min(1, Math.max(0, number(settings.autoDjAmount, 0.45))),
+    autoDjEq: settings.autoDjEq !== false,
   };
 };
 

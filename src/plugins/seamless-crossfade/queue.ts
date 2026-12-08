@@ -8,6 +8,7 @@
 interface Renderer {
   videoId?: string;
   selected?: boolean;
+  title?: { runs?: { text?: string }[] };
 }
 interface Item {
   playlistPanelVideoRenderer?: Renderer;
@@ -65,6 +66,24 @@ export const versionsOf = (videoId: string) =>
   queueEntries().find((entry) => entry.ids.includes(videoId))?.ids ?? [
     videoId,
   ];
+
+/** A queued song's title (any version's id), if it's in the queue. */
+export const titleOf = (videoId: string) => {
+  for (const item of queueItems()) {
+    const wrapper = item.playlistPanelVideoWrapperRenderer;
+    const versions = [
+      item.playlistPanelVideoRenderer ??
+        wrapper?.primaryRenderer?.playlistPanelVideoRenderer,
+      ...(wrapper?.counterpart ?? []).map(
+        (counterpart) => counterpart.counterpartRenderer?.playlistPanelVideoRenderer,
+      ),
+    ];
+    if (!versions.some((version) => version?.videoId === videoId)) continue;
+    const runs = versions.find((version) => version?.title)?.title?.runs;
+    return runs?.map((run) => run.text ?? '').join('') || undefined;
+  }
+  return undefined;
+};
 
 /** Whether two ids are versions of the same song. */
 export const sameSong = (a: string, b: string) =>

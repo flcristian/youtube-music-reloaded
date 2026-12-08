@@ -4,6 +4,7 @@ import { registerDjFeatures } from '@/plugins/utils/renderer/dj-registry';
 import { watchVideo } from '@/plugins/utils/renderer/video-watcher';
 import { createPlugin } from '@/utils';
 
+import { AutoDj, tempoOf } from './auto-dj';
 import { BestPartsPlaylist } from './best-parts-playlist';
 import { Crossfader } from './crossfader';
 import { DjShuffle } from './dj-shuffle';
@@ -34,6 +35,7 @@ export default createPlugin<
     leveler?: Leveler;
     djShuffle?: DjShuffle;
     transitionView?: TransitionView;
+    autoDj?: AutoDj;
   },
   SeamlessCrossfadeConfig
 >({
@@ -82,7 +84,11 @@ export default createPlugin<
         api,
         video,
         this.mirrors,
-        () => this.config,
+        // Auto DJ mixes every song (whatever automatic crossfade is set to).
+        () =>
+          this.autoDj?.running
+            ? { ...this.config, autoEnabled: true }
+            : this.config,
       );
       this.crossfader.attach();
       this.transitionView = new TransitionView(
@@ -121,7 +127,23 @@ export default createPlugin<
       this.djShuffle = new DjShuffle(
         api,
         (videoId) => parts.intervalEnd(videoId),
-        (videoId, transition) => parts.suggestTransition(videoId, transition),
+        (videoId, transition) => {
+          parts.suggestTransition(videoId, transition);
+          this.autoDj?.notePick(videoId, transition);
+        },
+      );
+      this.autoDj = new AutoDj(
+        api,
+        {
+          schedule: (videoId, interval) => parts.schedulePart(videoId, interval),
+          unschedule: (videoId) => parts.unschedulePart(videoId),
+          partEnd: (videoId) => parts.intervalEnd(videoId),
+          setPartEnd: (end) => parts.setPartEnd(end),
+          transitionFor: (videoId) => parts.transitionFor(videoId, false),
+          lead: () => this.crossfader?.transitionLead(),
+        },
+        this.djShuffle,
+        () => this.config.bestPartLength,
       );
       this.bestParts.install();
       const bestParts = this.bestParts;
@@ -177,6 +199,10 @@ export default createPlugin<
         setPartEnd: (end) => playFrom.setPartEnd(end),
         getCrossfadeConfig: () => this.config,
         setCrossfadeConfig: (changes) => this.saveConfig?.(changes),
+        setAutoDj: (on) => (on ? this.autoDj?.start() : this.autoDj?.stop()),
+        autoDjRunning: () => !!this.autoDj?.running,
+        autoDjStatus: () => this.autoDj?.status() ?? {},
+        tempoOf,
       });
 
       this.unwatchVideo = watchVideo((current) => {
@@ -194,6 +220,7 @@ export default createPlugin<
       this.crossfader?.detach();
       this.playFrom?.uninstall();
       this.bestParts?.uninstall();
+      this.autoDj?.stop();
       this.djShuffle?.stop();
       this.transitionView?.stop();
     },

@@ -479,6 +479,16 @@ export class PlayFrom {
     return !!this.findScheduled(videoId)?.interval.fromDrop;
   }
 
+  /** Auto DJ: play only this part of this song when it comes up. */
+  schedulePart(videoId: string, interval: Interval) {
+    this.scheduled.set(videoId, interval);
+  }
+
+  /** Auto DJ: forget a part it scheduled (the song plays whole again). */
+  unschedulePart(videoId: string) {
+    this.scheduled.delete(videoId);
+  }
+
   /**
    * DJ shuffle's choice of transition into this song (unless one was
    * chosen for it in "Play from…").

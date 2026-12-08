@@ -4,6 +4,7 @@
  * without going through the UI.
  */
 import type { SeamlessCrossfadeConfig } from '@/plugins/seamless-crossfade/settings';
+import type { Tempo } from '@/plugins/waveform-seekbar/tempo';
 
 /** Part of a song to play, in song seconds; no `end`: until the end. */
 export interface SongInterval {
@@ -12,6 +13,35 @@ export interface SongInterval {
 }
 
 export type QueuePosition = 'next' | 'end';
+
+/** A song as Auto DJ's view shows it. */
+export interface AutoDjSong {
+  videoId: string;
+  title?: string;
+  bpm?: number;
+  /** Camelot code and name, e.g. "8A" / "Am". */
+  camelot?: string;
+  key?: string;
+}
+
+/** What Auto DJ's song side is doing. */
+export interface AutoDjStatus {
+  playing?: AutoDjSong & {
+    /** Song seconds: now, and the part that plays. */
+    time: number;
+    duration: number;
+    start: number;
+    end?: number;
+    /** When the mix into the next song starts. */
+    mixAt?: number;
+  };
+  next?: AutoDjSong & {
+    /** The transition into it (style, seconds), if one was picked. */
+    transition?: { style: string; length: number };
+    /** Where it starts playing (song seconds). */
+    startAt?: number;
+  };
+}
 
 export interface DjFeatures {
   /** Play `videoId` now (crossfading), optionally only a part of it. */
@@ -34,6 +64,12 @@ export interface DjFeatures {
   /** Move where the playing song ends; `undefined`: until its end. */
   setPartEnd: (end: number | undefined) => void;
   getCrossfadeConfig: () => SeamlessCrossfadeConfig;
+  /** Auto DJ's song side: best parts, early mix-outs, best next song. */
+  setAutoDj: (on: boolean) => void;
+  autoDjRunning: () => boolean;
+  autoDjStatus: () => AutoDjStatus;
+  /** A song's tempo, under any of its versions' ids. */
+  tempoOf: (videoId: string) => Tempo | undefined;
   setCrossfadeConfig: (changes: Partial<SeamlessCrossfadeConfig>) => void;
 }
 
@@ -44,3 +80,35 @@ export const registerDjFeatures = (value: DjFeatures | undefined) => {
 };
 
 export const getDjFeatures = () => features;
+
+/** Auto DJ's log: what it decided, newest last. */
+export interface AutoDjEvent {
+  at: number;
+  text: string;
+}
+
+const LOG_SIZE = 50;
+const log: AutoDjEvent[] = [];
+const logListeners = new Set<(event: AutoDjEvent) => void>();
+
+export const logAutoDj = (text: string) => {
+  const event = { at: Date.now(), text };
+  log.push(event);
+  if (log.length > LOG_SIZE) log.shift();
+  for (const listener of logListeners) listener(event);
+};
+
+export const autoDjLog = () => [...log];
+
+export const onAutoDjLog = (listener: (event: AutoDjEvent) => void) => {
+  logListeners.add(listener);
+  return () => {
+    logListeners.delete(listener);
+  };
+};
+
+/** Song seconds as m:ss. */
+export const clockTime = (seconds: number) => {
+  const whole = Math.max(0, Math.round(seconds));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
+};

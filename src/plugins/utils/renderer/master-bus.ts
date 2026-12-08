@@ -12,7 +12,8 @@ interface Insert {
 interface Bus {
   context: BaseAudioContext;
   input: GainNode;
-  insert?: Insert;
+  /** In order, from the bus to the speakers. */
+  inserts: (Insert | undefined)[];
 }
 
 let bus: Bus | undefined;
@@ -23,7 +24,7 @@ export const masterInput = (context: BaseAudioContext) => {
   if (bus?.context === context) return bus.input;
   const input = context.createGain();
   input.connect(context.destination);
-  bus = { context, input };
+  bus = { context, input, inserts: [] };
   for (const listener of listeners) listener(context);
   return input;
 };
@@ -37,19 +38,39 @@ export const onMasterBus = (listener: (context: BaseAudioContext) => void) => {
   };
 };
 
-/** Put these nodes between the bus and the speakers (none: straight). */
-export const setMasterInsert = (insert: Insert | undefined) => {
-  if (!bus || bus.insert === insert) return;
+/** Where an insert goes: Auto DJ first, then the sound panel's sound. */
+export type InsertSlot = 'auto-dj' | 'sound';
+const SLOTS: InsertSlot[] = ['auto-dj', 'sound'];
+
+/**
+ * Put these nodes between the bus and the speakers, in this slot (none:
+ * the slot is empty).
+ */
+export const setMasterInsert = (
+  insert: Insert | undefined,
+  slot: InsertSlot = 'sound',
+) => {
+  if (!bus) return;
+  const index = SLOTS.indexOf(slot);
+  if (bus.inserts[index] === insert) return;
   const { context, input } = bus;
-  input.disconnect();
+  // Only the chain's own link: other taps on the input (Auto DJ's
+  // analyser) stay connected.
+  const first = bus.inserts.find(Boolean)?.input ?? context.destination;
   try {
-    bus.insert?.output.disconnect(context.destination);
+    input.disconnect(first);
   } catch {}
-  if (insert) {
-    input.connect(insert.input);
-    insert.output.connect(context.destination);
-  } else {
-    input.connect(context.destination);
+  for (const old of bus.inserts) {
+    try {
+      old?.output.disconnect();
+    } catch {}
   }
-  bus.insert = insert;
+  bus.inserts[index] = insert;
+  let last: AudioNode = input;
+  for (const next of bus.inserts) {
+    if (!next) continue;
+    last.connect(next.input);
+    last = next.output;
+  }
+  last.connect(context.destination);
 };
