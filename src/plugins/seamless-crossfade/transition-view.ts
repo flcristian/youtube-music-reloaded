@@ -6,6 +6,7 @@
  * Cmd+Shift+T shows or hides it.
  */
 import { t } from '@/i18n';
+import { draggable } from '@/plugins/utils/renderer/drag';
 import {
   BAR,
   FPS,
@@ -165,6 +166,8 @@ const isToggleShortcut = (event: KeyboardEvent) =>
 export class TransitionView {
   private timer?: ReturnType<typeof setInterval>;
   private host?: HTMLElement;
+  /** Stops the panel's dragging. */
+  private undrag?: () => void;
   private frame?: number;
 
   constructor(
@@ -246,26 +249,20 @@ export class TransitionView {
     // Dragged somewhere: there (kept inside the window); else above the
     // song's waveform.
     let position = loadPosition();
-    let grab: { x: number; y: number } | undefined;
-    panel.addEventListener('pointerdown', (event) => {
-      const rect = panel.getBoundingClientRect();
-      grab = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-      panel.setPointerCapture(event.pointerId);
-      panel.classList.add('dragging');
-      event.preventDefault();
+    let grab = { x: 0, y: 0 };
+    this.undrag?.();
+    this.undrag = draggable(panel, {
+      start: (event) => {
+        const rect = panel.getBoundingClientRect();
+        grab = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+      },
+      move: (event) => {
+        position = { left: event.clientX - grab.x, top: event.clientY - grab.y };
+      },
+      end: () => {
+        if (position) savePosition(position);
+      },
     });
-    panel.addEventListener('pointermove', (event) => {
-      if (!grab) return;
-      position = { left: event.clientX - grab.x, top: event.clientY - grab.y };
-    });
-    const drop = () => {
-      if (!grab) return;
-      grab = undefined;
-      panel.classList.remove('dragging');
-      if (position) savePosition(position);
-    };
-    panel.addEventListener('pointerup', drop);
-    panel.addEventListener('pointercancel', drop);
     // Double-click: back above the song's waveform.
     panel.addEventListener('dblclick', () => {
       position = undefined;
@@ -347,6 +344,8 @@ export class TransitionView {
   private close() {
     if (this.frame !== undefined) cancelAnimationFrame(this.frame);
     this.frame = undefined;
+    this.undrag?.();
+    this.undrag = undefined;
     this.host?.remove();
     this.host = undefined;
   }

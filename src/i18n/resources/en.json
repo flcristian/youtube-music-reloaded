@@ -815,6 +815,10 @@
       }
     },
     "seamless-crossfade": {
+      "row-buttons": {
+        "next": "Play next",
+        "queue": "Add to queue"
+      },
       "best-parts": {
         "loading": "Loading playlist…",
         "play": "Play best parts",
@@ -990,6 +994,7 @@
           "mix-out": "Mixing out of {{title}} at {{time}}",
           "balance": "Balanced {{title}}: bass {{bass}}, treble {{treble}}",
           "move": "{{move}} into the phrase at {{time}} ({{direction}}): {{build}} in, {{back}} out, {{depth}}",
+          "mix-move": "{{move}} into the mix ({{style}}): {{build}} in, {{back}} out, {{depth}}",
           "called-off": "{{move}} called off (song paused, moved or changed)",
           "mix-now": "Mixing into the next song now (asked)",
           "back-planned": "Back and forth: {{title}} until {{cut}}, then {{next}}, then back to {{title}} from {{time}}",

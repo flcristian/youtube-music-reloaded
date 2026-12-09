@@ -181,6 +181,20 @@ export class AutoDj {
     this.check();
   }
 
+  /**
+   * How to mix from `outgoing` into `incoming` (every change while it's
+   * on: the next song, Next, Play now / next): from their tempo, key and
+   * energy. Either not analysed yet: none (the settings' transition).
+   */
+  pickTransition(
+    outgoing: string,
+    incoming: string,
+  ): TransitionOverride | undefined {
+    const from = tempoOf(outgoing);
+    const to = tempoOf(incoming);
+    return from && to ? transitionBetween(from, to) : undefined;
+  }
+
   /** DJ shuffle picked the next song (and how to mix into it). */
   notePick(videoId: string, transition: TransitionOverride) {
     if (!this.running) return;

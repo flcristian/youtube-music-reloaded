@@ -17,6 +17,7 @@ import {
   type AutoDjStatus,
   clockTime,
 } from '@/plugins/utils/renderer/dj-registry';
+import { draggable } from '@/plugins/utils/renderer/drag';
 
 import {
   type AutoDjSoundStatus,
@@ -140,6 +141,8 @@ export class AutoDjPanel {
   private lastText = 0;
   private unlisten?: () => void;
   private resizer?: ResizeObserver;
+  /** Stops the title bar's dragging. */
+  private undrag?: () => void;
   private place = loadPlace();
   private readonly fields: Record<string, HTMLElement> = {};
   private cells: HTMLElement[] = [];
@@ -197,6 +200,8 @@ export class AutoDjPanel {
 
   close() {
     this.stopLoop();
+    this.undrag?.();
+    this.undrag = undefined;
     window.removeEventListener('resize', this.onWindowResize);
     this.unlisten?.();
     this.unlisten = undefined;
@@ -267,33 +272,30 @@ export class AutoDjPanel {
 
   /** Drag the window by its title bar. */
   private makeDraggable(handle: HTMLElement) {
-    handle.addEventListener('pointerdown', (event) => {
-      const host = this.host;
-      if (!host || event.button !== 0) return;
-      if ((event.target as HTMLElement).closest('button, input, label')) return;
-      const box = host.getBoundingClientRect();
-      const dx = event.clientX - box.left;
-      const dy = event.clientY - box.top;
-      handle.setPointerCapture(event.pointerId);
-      handle.classList.add('dragging');
-      const move = (moved: PointerEvent) => {
+    this.undrag?.();
+    let dx = 0;
+    let dy = 0;
+    this.undrag = draggable(handle, {
+      start: (event) => {
+        const host = this.host;
+        if (!host) return false;
+        const box = host.getBoundingClientRect();
+        dx = event.clientX - box.left;
+        dy = event.clientY - box.top;
+        return true;
+      },
+      move: (moved) => {
         this.place.x = moved.clientX - dx;
         this.place.y = moved.clientY - dy;
         this.applyPlace();
-      };
-      const up = () => {
-        handle.removeEventListener('pointermove', move);
-        handle.removeEventListener('pointerup', up);
-        handle.removeEventListener('pointercancel', up);
-        handle.classList.remove('dragging');
-        const placed = host.getBoundingClientRect();
+      },
+      end: () => {
+        const placed = this.host?.getBoundingClientRect();
+        if (!placed) return;
         this.place.x = placed.left;
         this.place.y = placed.top;
         this.savePlace();
-      };
-      handle.addEventListener('pointermove', move);
-      handle.addEventListener('pointerup', up);
-      handle.addEventListener('pointercancel', up);
+      },
     });
   }
 

@@ -3,7 +3,10 @@
  * (e.g. the MCP bridge calling "Play from…" or crossfade settings)
  * without going through the UI.
  */
-import type { SeamlessCrossfadeConfig } from '@/plugins/seamless-crossfade/settings';
+import type {
+  SeamlessCrossfadeConfig,
+  TransitionStyle,
+} from '@/plugins/seamless-crossfade/settings';
 import type { Tempo } from '@/plugins/waveform-seekbar/tempo';
 
 /** Part of a song to play, in song seconds; no `end`: until the end. */
@@ -72,6 +75,23 @@ export interface AutoDjOptions {
    */
 }
 
+export interface UpcomingTransition {
+  incoming: string;
+  style: TransitionStyle;
+  length: number;
+  at: number;
+  takeover?: number;
+}
+
+export interface RunningTransition {
+  style: TransitionStyle;
+  length: number;
+  startedAt: number;
+  outgoing: string;
+  incoming?: string;
+  takeover?: number;
+}
+
 export interface DjFeatures {
   /** Play `videoId` now (crossfading), optionally only a part of it. */
   play: (videoId: string, interval: SongInterval) => void;
@@ -90,6 +110,14 @@ export interface DjFeatures {
    * starts (seconds; undefined if it doesn't happen automatically).
    */
   transitionLead: () => number | undefined;
+  /**
+   * The automatic transition coming up: into which song, its style and
+   * length (s), where it starts (the playing song's seconds) and when the
+   * incoming song takes over (seconds into it; none: no clear moment).
+   */
+  upcomingTransition: () => UpcomingTransition | undefined;
+  /** The transition under way (`startedAt`: `performance.now()`). */
+  runningTransition: () => RunningTransition | undefined;
   /** Move where the playing song ends; `undefined`: until its end. */
   setPartEnd: (end: number | undefined) => void;
   getCrossfadeConfig: () => SeamlessCrossfadeConfig;

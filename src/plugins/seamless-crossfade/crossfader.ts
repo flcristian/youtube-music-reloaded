@@ -12,7 +12,13 @@ import {
 } from '@/plugins/waveform-seekbar/tempo';
 
 import { findDrop } from './drop';
-import { FLAT, incomingShape, outgoingShape, type Shape } from './eq';
+import {
+  FLAT,
+  incomingShape,
+  outgoingShape,
+  type Shape,
+  takeoverAt,
+} from './eq';
 import { nextInQueue, sameSong, versionsOf } from './queue';
 import {
   clampDuration,
@@ -196,6 +202,8 @@ export interface Transition {
   startedAt: number;
   /** The song leaving: its id, its element, media time minus song time. */
   outgoing: { videoId: string; audio: HTMLMediaElement; shift: number };
+  /** The song coming in, if known. */
+  incoming?: string;
 }
 
 interface Tail {
@@ -356,12 +364,30 @@ export class Crossfader {
     const chosen = incoming
       ? this.transitionFor?.(incoming, consume)
       : undefined;
+    // Its start is planned: it stays as planned (a pick changing now, say
+    // the next song's tempo just found, would cut the song short).
+    const settled = this.settled;
+    if (
+      settled &&
+      incoming === settled.incoming &&
+      this.playing?.videoId === settled.outgoing
+    ) {
+      if (consume) this.settled = undefined;
+      return { ...settled.transition };
+    }
     const style = chosen?.style ?? settings.transitionStyle;
     return {
       style,
       length: lengthFor(style, chosen?.length ?? this.fadeLength(seconds, style)),
     };
   }
+
+  /** The automatic transition whose start is planned, as planned. */
+  private settled?: {
+    outgoing: string;
+    incoming: string;
+    transition: { style: TransitionStyle; length: number };
+  };
 
   /** Where a queued song will start (it's held silent until then). */
   scheduledStart?: (videoId: string | undefined) => number | undefined;
@@ -456,10 +482,12 @@ export class Crossfader {
       const outgoingId = this.playing?.videoId;
       // At this point the player still reports the outgoing song: the
       // incoming one is the song that was next in the queue.
-      const incoming = [
-        this.api.getVideoData()?.video_id,
-        this.plannedNext,
-      ].find((id) => id && !(outgoingId && sameSong(id, outgoingId)));
+      // ("Play from…": the song it plays, whatever is next in the queue.)
+      const incoming =
+        jump?.videoId ??
+        [this.api.getVideoData()?.video_id, this.plannedNext].find(
+          (id) => id && !(outgoingId && sameSong(id, outgoingId)),
+        );
       const chosen = jump?.override;
       const transition = chosen
         ? { style: chosen.style, length: lengthFor(chosen.style, chosen.length) }
@@ -540,6 +568,7 @@ export class Crossfader {
           length: fade,
           startedAt: performance.now(),
           outgoing: { videoId: outgoing.videoId, audio: mirror.audio, shift: outgoing.shift },
+          incoming,
         };
       }
       if (style === 'fireworks') {
@@ -1126,6 +1155,66 @@ export class Crossfader {
     loadTempo(next).catch(() => {});
   }
 
+  /** The song playing (the one a transition would leave). */
+  get playingId() {
+    return this.playing?.videoId;
+  }
+
+  /**
+   * The automatic transition coming up: into which song, its style and
+   * length, where it starts (the playing song's seconds) and when the
+   * incoming song takes over (seconds into it). None without automatic
+   * crossfade or a next song.
+   */
+  upcomingTransition() {
+    const { video, api } = this;
+    const settings = this.getSettings();
+    const next = this.plannedNext;
+    const mirror = this.mirrors.current;
+    if (!settings.autoEnabled || !next || !mirror) return undefined;
+    if (getRepeatMode() === 'ONE') return undefined;
+    const planned = this.transitionInto(next, false, settings.autoDuration);
+    const fade =
+      planned.style === 'stop-filter'
+        ? this.stopThenFilter(planned.length).out
+        : planned.length;
+    const time = video.currentTime;
+    const songStart = time - api.getCurrentTime();
+    const end = this.songEnd(
+      Math.min(mirror.songEndAt(time), video.duration),
+      time,
+    );
+    if (!Number.isFinite(end) || end - time < 0.5) return undefined;
+    const key = `${api.getVideoData()?.video_id}@${songStart.toFixed(1)}`;
+    // Already under way.
+    if (key === this.autoSkippedFor) return undefined;
+    const at =
+      this.skipPlan?.key === key
+        ? this.skipPlan.at
+        : this.alignedStart(end - fade, songStart, time + PREROLL_LEAD);
+    return {
+      incoming: next,
+      style: planned.style,
+      length: planned.length,
+      at: at - songStart,
+      takeover: takeoverAt(planned.style, planned.length),
+    };
+  }
+
+  /** The transition under way, with when its incoming song takes over. */
+  runningTransition() {
+    const running = this.transition;
+    if (!running) return undefined;
+    return {
+      style: running.style,
+      length: running.length,
+      startedAt: running.startedAt,
+      outgoing: running.outgoing.videoId,
+      incoming: running.incoming,
+      takeover: takeoverAt(running.style, running.length),
+    };
+  }
+
   /**
    * How long before the playing song's end the change to the next one
    * starts (seconds; undefined without automatic crossfade).
@@ -1192,6 +1281,11 @@ export class Crossfader {
         key,
         at: this.alignedStart(end - fade, songStart, time + PREROLL_LEAD),
       };
+      const outgoing = this.playing?.videoId;
+      this.settled =
+        outgoing && next
+          ? { outgoing, incoming: next, transition: { ...planned } }
+          : undefined;
     }
     const skipAt = this.skipPlan.at;
     if (time < skipAt - PREROLL_LEAD) return;

@@ -35,6 +35,7 @@ import {
 
 import { AUTO_DJ_MOVES, type Move, type SoundSettings } from './settings';
 
+import type { TransitionStyle } from '@/plugins/seamless-crossfade/settings';
 import type { MusicPlayer } from '@/types/music-player';
 
 export type { Move } from './settings';
@@ -509,6 +510,17 @@ interface Planned extends MovePlan {
   songTime: number;
   clock: number;
   rate: number;
+  /** A move into a transition: timed on the audio clock. */
+  mix?: MixTiming;
+}
+
+interface MixTiming {
+  /** Audio clock: it starts building, the takeover, it's over. */
+  from: number;
+  drop: number;
+  end: number;
+  /** The transition it's in, once under way (`performance.now()`). */
+  startedAt?: number;
 }
 
 const fromDb = (db: number) => 10 ** (db / 10);
@@ -680,6 +692,74 @@ const planMove = (move: Move, tempo: Tempo, read: PhraseRead): MovePlan => {
   return { move, build: options[index], back, depth, impact, direction };
 };
 
+/**
+ * Transition effects: planned this long (s) before the incoming song takes
+ * over, at most.
+ */
+const MIX_AHEAD = 40;
+/** Stopped this long (s) during a transition's effect: it's paused. */
+const MIX_PAUSE = 0.8;
+
+/**
+ * The effects that suit each transition (by weight), and how often one is
+ * done (times the moves' amount). Never one doing what the transition
+ * already does (no echo on an echo out, no filter on a filter blend), and
+ * nothing rhythmic where the takeover isn't on the beat:
+ * - a clean beat-matched blend mostly stays clean: now and then the bass
+ *   cut or a high-pass into the bass swap;
+ * - a blend whose keys clash: washed in reverb, or an echo thrown, so the
+ *   clash blurs;
+ * - into a livelier song: a build (or a riser) that drops into it;
+ * - into a calmer song: a reverb tail as the echoes ring out;
+ * - a tape stop: an echo thrown as it brakes, or a gate into it.
+ */
+const MIX_MOVES: Partial<
+  Record<TransitionStyle, { chance: number; moves: [Move, number][] }>
+> = {
+  'bass-swap': { chance: 0.35, moves: [['bass-cut', 2], ['high-pass-build', 1]] },
+  'filter': { chance: 0.7, moves: [['reverb-wash', 2], ['echo-throw', 1]] },
+  'filter-stop': { chance: 0.9, moves: [['big-build', 2], ['noise-riser', 2]] },
+  'echo-out': { chance: 0.6, moves: [['reverb-wash', 1]] },
+  'tape-stop': { chance: 0.6, moves: [['echo-throw', 1], ['trance-gate', 1]] },
+};
+
+/** The shortest build (beats) a transition effect is still worth doing. */
+const MIX_SHORTEST: Record<Move, number> = {
+  'low-pass-dip': 2,
+  'low-pass-sweep': 4,
+  'high-pass-build': 4,
+  'bass-cut': 1,
+  'echo-throw': 1,
+  'reverb-wash': 2,
+  'trance-gate': 4,
+  'flanger': 4,
+  'noise-riser': 4,
+  'big-build': 8,
+  'breakdown': 2,
+  'gate-build': 8,
+  'echo-freeze': 1,
+};
+
+/** How busy a song is: its average onset strength. */
+const busyness = (tempo: Tempo) => {
+  let sum = 0;
+  for (const value of tempo.envelope) sum += value;
+  return sum / Math.max(1, tempo.envelope.length);
+};
+
+/** Where the music goes from one song into the next (its energy). */
+const mixRead = (from: Tempo, to?: Tempo): PhraseRead => {
+  if (!to) return { direction: 'same', impact: 0.4, energy: 0 };
+  const energy = Math.log2((busyness(to) + 1e-9) / (busyness(from) + 1e-9));
+  const direction: Direction =
+    energy > 0.2 ? 'up' : energy < -0.2 ? 'down' : 'same';
+  return {
+    direction,
+    impact: clamp(0.35 + (Math.abs(energy) * 0.8), 0, 1),
+    energy,
+  };
+};
+
 export class AutoDjSound {
   private nodes?: Nodes;
   private unlisten?: () => void;
@@ -697,6 +777,12 @@ export class AutoDjSound {
   /** What the sound panel's heard side adds to the lows (dB, ≥ 0). */
   private userLows = 0;
   private planned?: Planned;
+  /** The transition (its songs) whose effect was decided. */
+  private mixPair?: string;
+  /** The transition under way that was looked at. */
+  private mixStarted?: number;
+  /** When the music stopped while a transition's effect was on. */
+  private mixPaused?: number;
   /** A move asked for, done at the next phrase it fits. */
   private cued?: Move;
   /** Song time before which no new move starts. */
@@ -947,14 +1033,29 @@ export class AutoDjSound {
             depth: planned.depth,
             impact: planned.impact,
             direction: planned.direction,
-            from: planned.from,
-            at: planned.at,
-            end: planned.end,
+            ...this.moveTimes(planned),
           }
         : undefined,
       cued: this.cued,
       phrase: this.phrase(),
     };
+  }
+
+  /**
+   * A move's song times. A transition's: on the song playing now (the
+   * incoming one, once it's under way).
+   */
+  private moveTimes(planned: Planned) {
+    const { mix } = planned;
+    const nodes = this.nodes;
+    if (!mix || !nodes || !this.api) {
+      return { from: planned.from, at: planned.at, end: planned.end };
+    }
+    const now = nodes.context.currentTime;
+    const time = this.api.getCurrentTime();
+    const rate = document.querySelector('video')?.playbackRate || 1;
+    const song = (clock: number) => time + ((clock - now) * rate);
+    return { from: song(mix.from), at: song(mix.drop), end: song(mix.end) };
   }
 
   /** Where the playing song is in its phrase (its tempo, if known). */
@@ -1073,6 +1174,10 @@ export class AutoDjSound {
       this.quietUntil = 0;
     }
     const planned = this.planned;
+    if (planned?.mix) {
+      this.watchMix(nodes, planned, planned.mix, videoId, time, playing);
+      return;
+    }
     if (planned) {
       const done = planned.videoId === videoId && time > planned.end;
       const expected =
@@ -1090,6 +1195,8 @@ export class AutoDjSound {
       return;
     }
     if (!playing || !videoId) return;
+    // Into the next song first (nothing else while songs mix).
+    if (this.planMix(nodes, videoId, time)) return;
     const tempo = tempoFor(videoId);
     if (!tempo) return;
     const features = getDjFeatures();
@@ -1165,6 +1272,194 @@ export class AutoDjSound {
     };
   }
 
+  /**
+   * Give the transition into the next song an effect (now and then, one
+   * that suits it), timed to land as the incoming song takes over: ahead
+   * of an automatic transition, or as soon as one starts (Next, Play
+   * now…). True while a transition runs or its effect is decided (no
+   * other moves then).
+   */
+  private planMix(nodes: Nodes, videoId: string, time: number) {
+    const features = getDjFeatures();
+    if (!features) return false;
+    const now = nodes.context.currentTime;
+    const running = features.runningTransition();
+    if (!running && this.mixStarted !== undefined) {
+      // The last transition is over: the next one is decided afresh.
+      this.mixStarted = undefined;
+      this.mixPair = undefined;
+    }
+    if (running) {
+      if (running.startedAt === this.mixStarted) return true;
+      this.mixStarted = running.startedAt;
+      // Already decided ahead (it went to plan, or was called off).
+      const pair = `${running.outgoing}>${running.incoming}`;
+      if (pair === this.mixPair) return true;
+      this.mixPair = pair;
+      const tempo = tempoFor(running.outgoing);
+      if (!tempo || running.takeover === undefined) return true;
+      const drop =
+        now +
+        ((running.startedAt - performance.now()) / 1000) +
+        running.takeover -
+        heardDelay(nodes.context);
+      const rate = document.querySelector('video')?.playbackRate || 1;
+      this.mixMove(nodes, running, tempo, rate, drop, videoId, time, running.startedAt);
+      return true;
+    }
+    const next = features.upcomingTransition();
+    if (!next || next.takeover === undefined) return false;
+    const pair = `${videoId}>${next.incoming}`;
+    if (pair === this.mixPair) return false;
+    const rate = document.querySelector('video')?.playbackRate || 1;
+    const until = ((next.at - time) / rate) + next.takeover;
+    if (until > MIX_AHEAD || next.at < time) return false;
+    this.mixPair = pair;
+    const tempo = tempoFor(videoId);
+    if (!tempo) return false;
+    const drop = now + until - heardDelay(nodes.context);
+    return this.mixMove(
+      nodes,
+      { ...next, outgoing: videoId },
+      tempo,
+      rate,
+      drop,
+      videoId,
+      time,
+    );
+  }
+
+  /** Maybe do an effect into this transition, landing at `drop`. */
+  private mixMove(
+    nodes: Nodes,
+    mix: { style: TransitionStyle; outgoing: string; incoming?: string },
+    tempo: Tempo,
+    rate: number,
+    drop: number,
+    videoId: string,
+    time: number,
+    startedAt?: number,
+  ) {
+    const choice = MIX_MOVES[mix.style];
+    const moves = choice?.moves.filter(([move]) => this.moves.includes(move));
+    if (!choice || !moves?.length) return false;
+    if (Math.random() > choice.chance * this.amount) return false;
+    const weight = ([move, value]: [Move, number]) =>
+      value * (move === this.lastMove ? 0.25 : 1);
+    let roll = Math.random() * moves.reduce((sum, item) => sum + weight(item), 0);
+    let move: Move | undefined;
+    for (const item of moves) {
+      roll -= weight(item);
+      if (roll < 0) {
+        move = item[0];
+        break;
+      }
+    }
+    if (!move) return false;
+    const now = nodes.context.currentTime;
+    const beat = 60 / tempo.bpm / rate;
+    const incoming = mix.incoming ? tempoFor(mix.incoming) : undefined;
+    const plan = planMove(move, tempo, mixRead(tempo, incoming));
+    // As long a build as there's room for before the takeover.
+    const room = Math.floor(((drop - now - 0.3) / beat) * 2) / 2;
+    const fits = RECIPES[move].builds.filter((build) => build <= room);
+    if (fits.length) plan.build = Math.min(plan.build, Math.max(...fits));
+    else if (room >= MIX_SHORTEST[move]) plan.build = Math.floor(room);
+    else return false;
+    this.lastMove = move;
+    this.mixPaused = undefined;
+    this.playAt(nodes, plan, tempo, beat, drop);
+    const rings = RECIPES[move].layers.map((layer) =>
+      Math.max(layer.ring ?? 0, layer.back ?? 0),
+    );
+    const tail = Math.max(plan.back, ...rings) * beat;
+    logAutoDj(
+      t(logKey('mix-move'), {
+        move: moveName(move),
+        style: t(`plugins.seamless-crossfade.settings.style.${mix.style}`),
+        build: beatsText(plan.build),
+        back: beatsText(plan.back),
+        depth: depthText(plan.depth),
+      }),
+    );
+    const at = time + ((drop - now) * rate);
+    this.planned = {
+      ...plan,
+      videoId,
+      from: at - (plan.build * beat * rate),
+      at,
+      end: at + (tail * rate),
+      songTime: time,
+      clock: now,
+      rate,
+      mix: {
+        from: drop - (plan.build * beat),
+        drop,
+        end: drop + tail,
+        startedAt,
+      },
+    };
+    return true;
+  }
+
+  /**
+   * A transition's effect under way: over once rung out; called off if
+   * the music stops, the transition doesn't come when planned (a seek,
+   * another song played) or stops before its takeover.
+   */
+  private watchMix(
+    nodes: Nodes,
+    planned: Planned,
+    mix: MixTiming,
+    videoId: string | undefined,
+    time: number,
+    playing: boolean,
+  ) {
+    const now = nodes.context.currentTime;
+    if (now > mix.end) {
+      this.planned = undefined;
+      return;
+    }
+    // (The player stops a moment as it changes songs: only a real pause.)
+    if (!playing) {
+      this.mixPaused ??= now;
+      if (now - this.mixPaused > MIX_PAUSE) this.callOff(nodes);
+      return;
+    }
+    this.mixPaused = undefined;
+    const running = getDjFeatures()?.runningTransition();
+    if (running && running.startedAt !== mix.startedAt) {
+      // Planned ahead: the transition has come; is it on time?
+      const takeover =
+        running.takeover === undefined
+          ? undefined
+          : now +
+            ((running.startedAt - performance.now()) / 1000) +
+            running.takeover -
+            heardDelay(nodes.context);
+      const late = takeover === undefined || Math.abs(takeover - mix.drop) > DRIFT;
+      if (mix.startedAt !== undefined || late) {
+        this.callOff(nodes);
+        return;
+      }
+      mix.startedAt = running.startedAt;
+      // (It took the transition's turn.)
+      this.mixStarted = running.startedAt;
+      return;
+    }
+    if (running) return;
+    if (mix.startedAt !== undefined) {
+      // The transition is over: stopped short of its takeover, called off.
+      if (now < mix.drop - 0.1) this.callOff(nodes);
+      return;
+    }
+    // Before it: still on the song, as planned.
+    const expected = planned.songTime + ((now - planned.clock) * planned.rate);
+    if (planned.videoId !== videoId || Math.abs(time - expected) > DRIFT) {
+      this.callOff(nodes);
+    }
+  }
+
   /** Schedule a move into the phrase starting at song time `at`. */
   private play(
     nodes: Nodes,
@@ -1174,9 +1469,23 @@ export class AutoDjSound {
     time: number,
     rate: number,
   ) {
-    const beat = 60 / tempo.bpm / rate;
     const now = nodes.context.currentTime;
     const drop = now + ((at - time) / rate) - heardDelay(nodes.context);
+    this.playAt(nodes, plan, tempo, 60 / tempo.bpm / rate, drop);
+  }
+
+  /**
+   * Schedule a move landing at `drop` (audio clock), `beat` seconds a
+   * beat.
+   */
+  private playAt(
+    nodes: Nodes,
+    plan: MovePlan,
+    tempo: Tempo,
+    beat: number,
+    drop: number,
+  ) {
+    const now = nodes.context.currentTime;
     for (const layer of RECIPES[plan.move].layers) {
       const spanBeats = Math.min(layer.span ?? plan.build, plan.build);
       const start = Math.max(now + 0.01, drop - (spanBeats * beat));

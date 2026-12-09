@@ -17,6 +17,7 @@ import { bestPartStart, loadReplayGraph } from './best-part';
 import { findDrop } from './drop';
 import { snapPart } from './part-snap';
 import { versionsOf } from './queue';
+import { CHECK, DONE_FOR, ICONS } from './row-buttons';
 import {
   STYLE_LENGTHS,
   TRANSITION_STYLES,
@@ -154,6 +155,90 @@ const SETTLE_TIME = 1000;
 
 const ICON = 'M8 5v14l11-7z M3 3h2v18H3z';
 
+/** On <html> while Auto DJ is on; on a song's play button that queues next. */
+const AUTO_DJ_ATTRIBUTE = 'sc-auto-dj';
+const NEXT_ATTRIBUTE = 'sc-next';
+/** On a play button for a moment once its song is queued. */
+const QUEUED_ATTRIBUTE = 'sc-queued';
+const NEXT_STYLE_ID = 'seamless-crossfade-next-buttons';
+/** What holds a song's play button (rows, cards, search's top result). */
+const PLAY_HOLDERS = new Set([
+  'YTMUSIC-RESPONSIVE-LIST-ITEM-RENDERER',
+  'YTMUSIC-TWO-ROW-ITEM-RENDERER',
+  'YTMUSIC-CARD-SHELF-RENDERER',
+]);
+
+/** An icon as a CSS mask (white where it's drawn). */
+const maskOf = (svg: string) =>
+  `url("data:image/svg+xml,${encodeURIComponent(
+    `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>${svg}</svg>`,
+  )}")`;
+
+const NEXT_CSS = `
+  html[${AUTO_DJ_ATTRIBUTE}] ytmusic-play-button-renderer[${NEXT_ATTRIBUTE}] .content-wrapper {
+    position: relative;
+  }
+  html[${AUTO_DJ_ATTRIBUTE}] ytmusic-play-button-renderer[${NEXT_ATTRIBUTE}] .content-wrapper > * {
+    opacity: 0 !important;
+  }
+  html[${AUTO_DJ_ATTRIBUTE}] ytmusic-play-button-renderer[${NEXT_ATTRIBUTE}] .content-wrapper::after {
+    content: ''; position: absolute; inset: 14%; pointer-events: none;
+    background: #fff; -webkit-mask: ${maskOf(`<path d='${ICONS.next}'/>`)} center / contain no-repeat;
+    transition: background-color 0.2s;
+  }
+  html[${AUTO_DJ_ATTRIBUTE}] ytmusic-play-button-renderer[${NEXT_ATTRIBUTE}][${QUEUED_ATTRIBUTE}] .content-wrapper::after {
+    background: #1ed760;
+    -webkit-mask-image: ${maskOf(`<path d='${CHECK}' fill='none' stroke='#000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/>`)};
+    animation: sc-queued-pop 0.4s cubic-bezier(0.3, 0, 0.2, 1.4);
+  }
+  @keyframes sc-queued-pop {
+    from { transform: scale(0.3) rotate(-30deg); opacity: 0; }
+    to { transform: none; opacity: 1; }
+  }
+`;
+
+const installNextButtons = () => {
+  if (document.getElementById(NEXT_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = NEXT_STYLE_ID;
+  style.textContent = NEXT_CSS;
+  document.head.append(style);
+};
+
+const uninstallNextButtons = () => {
+  document.getElementById(NEXT_STYLE_ID)?.remove();
+  document.documentElement.removeAttribute(AUTO_DJ_ATTRIBUTE);
+};
+
+/** A song queued by its play button: a green tick there for a moment. */
+const showQueued = (anchor: HTMLElement) => {
+  if (anchor.tagName !== 'YTMUSIC-PLAY-BUTTON-RENDERER') return;
+  anchor.removeAttribute(QUEUED_ATTRIBUTE);
+  // (A reflow, so a quick second click plays it again.)
+  anchor.getBoundingClientRect();
+  anchor.setAttribute(QUEUED_ATTRIBUTE, '');
+  clearTimeout(queuedTimers.get(anchor));
+  queuedTimers.set(
+    anchor,
+    setTimeout(() => anchor.removeAttribute(QUEUED_ATTRIBUTE), DONE_FOR),
+  );
+};
+const queuedTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
+
+/** A press on `element`, as far as `playTarget` is concerned. */
+const pressOn = (element: HTMLElement) => {
+  const path: EventTarget[] = [];
+  let node: Node | null = element;
+  while (node) {
+    path.push(node);
+    node =
+      node.parentNode instanceof ShadowRoot
+        ? node.parentNode.host
+        : node.parentNode;
+  }
+  return { composedPath: () => path } as unknown as Event;
+};
+
 /** The click this soon (ms) after dropping a queue row is part of the drop. */
 const DROP_CLICK = 400;
 
@@ -250,7 +335,13 @@ const playTarget = (event: Event) => {
     const anchor =
       path.find((node) => node.tagName === 'YTMUSIC-PLAY-BUTTON-RENDERER') ??
       row;
-    return { videoId, watchEndpoint, queueData: rowQueueData(data), anchor };
+    return {
+      videoId,
+      watchEndpoint,
+      queueData: rowQueueData(data),
+      anchor,
+      onPlayButton,
+    };
   }
 
   // Search's top result: its "Play" button, thumbnail play button or title.
@@ -292,6 +383,7 @@ const playTarget = (event: Event) => {
       watchEndpoint,
       queueData: rowQueueData(data),
       anchor: button ?? playButton ?? card,
+      onPlayButton: !!playButton && !button,
     };
   }
 
@@ -330,6 +422,7 @@ const playTarget = (event: Event) => {
         watchEndpoint: play?.watchEndpoint ?? song,
         queueData: rowQueueData(data),
         anchor: playButton ?? twoRow,
+        onPlayButton: !!playButton,
       };
     }
     // A playlist or album: only its play button plays it.
@@ -358,6 +451,7 @@ const playTarget = (event: Event) => {
       watchEndpoint,
       queueData: rowQueueData(data),
       anchor: queueItem,
+      onPlayButton: false,
     };
   }
   return undefined;
@@ -389,6 +483,36 @@ export class PlayFrom {
   private video?: HTMLVideoElement;
   private modal?: HTMLElement;
   private cancelEnsure?: () => void;
+  /** Whether Auto DJ is on (song play buttons queue the song next). */
+  autoDjOn?: () => boolean;
+
+  /**
+   * Auto DJ on: a song's play button (rows, cards, search) shows as "play
+   * next" once the pointer comes near it (play buttons show on hover).
+   */
+  private readonly onPlayOver = (event: Event) => {
+    const on = this.autoDjOn?.() ?? false;
+    document.documentElement.toggleAttribute(AUTO_DJ_ATTRIBUTE, on);
+    if (!on) return;
+    const holder = event
+      .composedPath()
+      .find(
+        (node): node is HTMLElement =>
+          node instanceof HTMLElement && PLAY_HOLDERS.has(node.tagName),
+      );
+    const button = holder?.querySelector<HTMLElement>(
+      'ytmusic-play-button-renderer',
+    );
+    if (!button) return;
+    const target = playTarget(pressOn(button));
+    const next =
+      !!target &&
+      target.kind !== 'playlist' &&
+      target.onPlayButton &&
+      target.videoId !== this.api.getVideoData()?.video_id;
+    button.toggleAttribute(NEXT_ATTRIBUTE, next);
+  };
+
   /** A playlist's play button was clicked (shows what to do with it). */
   onPlaylistPlay?: (
     playlistId: string,
@@ -419,6 +543,8 @@ export class PlayFrom {
     for (const type of INTERCEPTED_EVENTS) {
       window.addEventListener(type, this.onPlayClick, true);
     }
+    installNextButtons();
+    document.addEventListener('pointerover', this.onPlayOver, true);
     const container = document.querySelector('ytmusic-popup-container');
     if (!container) return;
     this.menuItem = this.createMenuItem();
@@ -509,6 +635,13 @@ export class PlayFrom {
     this.autoTransitions.clear();
     this.transitions.set(videoId, transition);
     this.autoTransitions.add(videoId);
+  }
+
+  /** Whether a transition into this song was chosen in "Play from…". */
+  chosenTransition(videoId: string) {
+    return versionsOf(videoId).some(
+      (id) => this.transitions.has(id) && !this.autoTransitions.has(id),
+    );
   }
 
   /** The transition chosen for the change into this song, if any. */
@@ -680,6 +813,8 @@ export class PlayFrom {
     for (const type of INTERCEPTED_EVENTS) {
       window.removeEventListener(type, this.onPlayClick, true);
     }
+    document.removeEventListener('pointerover', this.onPlayOver, true);
+    uninstallNextButtons();
     this.observer?.disconnect();
     this.menuItem?.remove();
     this.closeModal();
@@ -695,11 +830,12 @@ export class PlayFrom {
    * instead. Runs in the capture phase so YouTube Music never sees it.
    */
   private readonly onPlayClick = (event: Event) => {
-    if (!this.askOnPlay()) return;
+    const autoDj = this.autoDjOn?.() ?? false;
+    if (!autoDj && !this.askOnPlay()) return;
     const target = playTarget(event);
     if (!target) return;
     if (target.kind === 'playlist') {
-      if (!this.onPlaylistPlay) return;
+      if (!this.askOnPlay() || !this.onPlaylistPlay) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       if (event.type !== 'click') return;
@@ -708,6 +844,17 @@ export class PlayFrom {
     }
     // The playing song's own button pauses/resumes: leave it alone.
     if (target.videoId === this.api.getVideoData()?.video_id) return;
+    // Auto DJ: no "Play from…": a song's play button queues it next (the
+    // queue's own rows play as usual), anything else plays it.
+    if (autoDj) {
+      if (!target.onPlayButton) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.type !== 'click') return;
+      this.enqueueSong(target.videoId, { start: 0 }, 'INSERT_AFTER_CURRENT_VIDEO');
+      showQueued(target.anchor);
+      return;
+    }
     // A press on a queue row may start dragging it (YouTube Music starts
     // that on the press, and drops it on the release): only the click is
     // the play, and not after a drag.

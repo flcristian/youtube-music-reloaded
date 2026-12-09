@@ -157,3 +157,24 @@ export const incomingShape = (
       return FLAT;
   }
 };
+
+/**
+ * When the incoming song takes over in a `length`-second transition
+ * (seconds in): where its bass comes in, the outgoing song stops (echo
+ * out) or starts braking (tape stop). None: no clear moment.
+ */
+export const takeoverAt = (style: TransitionStyle, length: number) => {
+  switch (style) {
+    case 'filter':
+    case 'filter-stop':
+    case 'bass-swap':
+    case 'fade':
+      return SWAP * length;
+    case 'echo-out':
+      return ECHO_CUT * length;
+    case 'tape-stop':
+      return 0;
+    default:
+      return undefined;
+  }
+};
