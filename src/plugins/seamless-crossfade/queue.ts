@@ -15,6 +15,8 @@ interface Renderer {
   selected?: boolean;
   title?: { runs?: { text?: string }[] };
   thumbnail?: { thumbnails?: { url?: string; width?: number }[] };
+  shortBylineText?: unknown;
+  lengthText?: unknown;
 }
 interface Item {
   playlistPanelVideoRenderer?: Renderer;
@@ -236,5 +238,120 @@ export const moveToNext = (videoId: string, playing?: string) => {
     },
   });
   dropLaterCopies(playing);
+  return true;
+};
+
+/** A queue row as a list shows it. */
+export interface QueueRow {
+  /** Its place in the queue (counting the songs that played). */
+  index: number;
+  /** Its versions' video ids (the main one first). */
+  ids: string[];
+  title: string;
+  artist: string;
+  thumbnail?: string;
+  length?: string;
+  /** It's the playing song. */
+  playing: boolean;
+  /** Autoplay's (after the queue): can't be moved or taken out here. */
+  autoplay?: boolean;
+}
+
+const runsText = (value: unknown) => {
+  const node = value as
+    | { runs?: { text?: string }[]; simpleText?: string }
+    | undefined;
+  return (
+    node?.runs?.map((run) => run.text ?? '').join('') ?? node?.simpleText ?? ''
+  );
+};
+
+/**
+ * The playing song, the queued ones after it, then autoplay's (as "Up
+ * next" shows them).
+ */
+export const queueRows = (playing?: string): QueueRow[] => {
+  const items = queueItems();
+  const entries = toEntries(items);
+  const current = playingIndex(entries, playing);
+  const from = Math.max(0, current);
+  const autoplay = autoplayItems();
+  const autoplayEntries = toEntries(autoplay);
+  return [...items.slice(from), ...autoplay].map((item, i) => {
+    const queued = from + i < items.length;
+    const index = queued ? from + i : -1;
+    const version =
+      item.playlistPanelVideoRenderer ??
+      item.playlistPanelVideoWrapperRenderer?.primaryRenderer
+        ?.playlistPanelVideoRenderer;
+    return {
+      index,
+      ids: queued
+        ? entries[index].ids
+        : autoplayEntries[from + i - items.length].ids,
+      title: runsText(version?.title),
+      artist: runsText(version?.shortBylineText),
+      thumbnail: version?.thumbnail?.thumbnails?.at(-1)?.url,
+      length: runsText(version?.lengthText) || undefined,
+      playing: queued && index === current,
+      ...(queued ? {} : { autoplay: true }),
+    };
+  });
+};
+
+/**
+ * The queue entry at `index`, if it still holds `videoId` (any version)
+ * and comes after the playing song: the queue can change in between.
+ */
+const laterEntry = (index: number, videoId: string, playing?: string) => {
+  const entries = queueEntries();
+  const current = playingIndex(entries, playing);
+  return current >= 0 && index > current && entries[index]?.ids.includes(videoId);
+};
+
+/** Take a song after the playing one out of the queue. */
+export const removeFromQueue = (
+  index: number,
+  videoId: string,
+  playing?: string,
+) => {
+  const queue = queueElement();
+  if (!queue?.dispatch || queueDrag() || !laterEntry(index, videoId, playing)) {
+    return false;
+  }
+  queue.dispatch({ type: 'REMOVE_ITEM', payload: index });
+  return true;
+};
+
+/**
+ * Move a song after the playing one to `to` (also after the playing one).
+ */
+export const moveInQueue = (
+  index: number,
+  videoId: string,
+  to: number,
+  playing?: string,
+) => {
+  const queue = queueElement();
+  if (!queue?.dispatch || queueDrag() || !laterEntry(index, videoId, playing)) {
+    return false;
+  }
+  const current = playingIndex(queueEntries(), playing);
+  const last = queueItems().length - 1;
+  const target = Math.min(last, Math.max(current + 1, to));
+  if (target === index) return true;
+  const item = queueItems()[index];
+  queue.dispatch({ type: 'REMOVE_ITEM', payload: index });
+  queue.dispatch({
+    type: 'ADD_ITEMS',
+    payload: {
+      nextQueueItemId:
+        queue.queue?.store?.store?.getState().queue?.nextQueueItemId,
+      index: target,
+      items: [item],
+      shuffleEnabled: false,
+      shouldAssignIds: true,
+    },
+  });
   return true;
 };

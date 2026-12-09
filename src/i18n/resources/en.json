@@ -606,6 +606,14 @@
       },
       "name": "In-App Menu"
     },
+    "listen-together": {
+      "description": "Friends on your Wi-Fi hear what you play (Auto DJ's mixes included) and control the player, queue and Auto DJ from their browser. Open the link from this plugin's menu.",
+      "menu": {
+        "copy-link": "Copy link for friends: {{link}}",
+        "no-network": "Not on a local network"
+      },
+      "name": "Listen Together"
+    },
     "lumiastream": {
       "description": "Adds Lumia Stream support",
       "name": "Lumia Stream [Beta]"

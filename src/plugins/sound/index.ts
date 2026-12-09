@@ -1,4 +1,5 @@
 import { t } from '@/i18n';
+import { registerAutoDjControl } from '@/plugins/utils/renderer/auto-dj-control';
 import { steadyInterval } from '@/plugins/utils/renderer/steady-interval';
 import { createPlugin } from '@/utils';
 
@@ -105,6 +106,8 @@ export default createPlugin<
         () => panel.current,
         (patch) => panel.patch(patch),
       );
+      // For other plugins (e.g. friends' controls in Listen Together).
+      registerAutoDjControl(source);
       this.autoDjPanel = new AutoDjPanel(source, {
         popOut: () => {
           this.autoDjPanel?.close();
@@ -173,6 +176,7 @@ export default createPlugin<
       this.panel?.close();
       this.autoDjPanel?.close();
       this.autoDjPanel = undefined;
+      registerAutoDjControl(undefined);
       this.chain?.stop();
       this.autoDj?.stop();
       this.autoDj = undefined;

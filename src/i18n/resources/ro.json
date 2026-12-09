@@ -591,6 +591,14 @@
       },
       "name": "Meniul aplicației"
     },
+    "listen-together": {
+      "description": "Prietenii din aceeași rețea Wi-Fi aud ce asculți (inclusiv mixurile Auto DJ) și controlează playerul, coada și Auto DJ din browser. Deschide linkul din meniul acestui plugin.",
+      "menu": {
+        "copy-link": "Copiază linkul pentru prieteni: {{link}}",
+        "no-network": "Nu ești într-o rețea locală"
+      },
+      "name": "Ascultă împreună"
+    },
     "lumiastream": {
       "description": "Adaugă asistenta pentru Lumia Stream",
       "name": "Lumia Stream [Beta]"
